@@ -5,6 +5,18 @@ act when you upgrade; [docs/upgrading.md](docs/upgrading.md) says what to
 do. Each release's binaries, image and chart are on its
 [GitHub release](https://github.com/telflo/opamp-server/releases).
 
+## 0.3.3 (2026-12-14)
+
+- Built with Go 1.27.5, which fixes vulnerabilities in Go 1.27.4's
+  `net/http` (HTTP/2 included), `mime/multipart` and `encoding/json`
+  (GO-2026-7037, GO-2026-7038, GO-2026-7039, GO-2026-7049, GO-2026-7051,
+  GO-2026-7052). The image's build stage is Go 1.27.5 on Alpine 3.25.
+- golang.org/x/net is 0.65.0, which fixes GO-2026-7052 in x/net too, with
+  golang.org/x/crypto 0.61.0, golang.org/x/sys 0.51.0 and
+  golang.org/x/text 0.45.0.
+- OpenTelemetry is 1.48.0 (its log exporter 0.24.0, the runtime
+  instrumentation 0.73.0), and kin-openapi 0.154.0. No schema change.
+
 ## 0.3.2 (2026-11-27)
 
 - `migrate` no longer hangs on a database that takes its connection but
