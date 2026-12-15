@@ -25,15 +25,15 @@
 # superuser runs it with psql, once, before the first `migrate up`.
 
 # ---- build stage ----------------------------------------------------------
-# The Go 1.27 line go.mod names (go 1.27.4), pinned by its index digest:
-# golang:1.27-alpine was Go 1.27.4 on Alpine 3.24 when resolved, on
-# 2026-11-13. To move it, take the new digest from
+# The Go 1.27 line go.mod names (go 1.27.5), pinned by its index digest:
+# golang:1.27-alpine was Go 1.27.5 on Alpine 3.25 when resolved, on
+# 2026-12-14. To move it, take the new digest from
 # `docker buildx imagetools inspect golang:1.27-alpine`.
 # Alpine keeps the build image small; CGO is disabled in the build step so
 # the binary is fully static and runs on distroless/static without libc.
 # --platform=$BUILDPLATFORM: this stage is the builder's platform's, whatever
 # the target.
-FROM --platform=$BUILDPLATFORM golang:1.27-alpine@sha256:eb61c3873c97416fff0116553fff65d67a3549f72e11d9758849a689cdd8b523 AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS builder
 
 WORKDIR /src
 
