@@ -795,6 +795,75 @@ func TestCleanupDeletesErrorsBeforeTheCutoffAcrossOrganizations(t *testing.T) {
 	})
 }
 
+// Cleanup keeps each collector's newest HistoryKept history rows and its
+// newest served_success beyond them, deletes the rest, then the recipes no
+// row of their organization points to; Deleted counts all three kinds.
+func TestCleanupKeepsTenRowsAndTheNewestSuccess(t *testing.T) {
+	Each(t, testDatabase, func(t *testing.T, s *Stores) {
+		a := enroll(t, s, s.CreateFleet(t, OrgA, "edge-prod", fleets.TypeServer), "edge-01", Now)
+		neighbour := enroll(t, s, s.CreateFleet(t, OrgA, "edge-dev", fleets.TypeServer), "edge-02", Now)
+		b := enroll(t, s, s.CreateFleet(t, OrgB, "globex", fleets.TypeServer), "globex-01", Now)
+		pubA, pubB := publish(t, s, OrgA, "a: 1"), publish(t, s, OrgB, "b: 1")
+
+		hash := func(v int) string { return sumOf(fmt.Sprintf("v%d", v)) }
+		// 14 rows: 1 is the only success, 2-14 are not; version 3 shares
+		// version 12's hash. Cleanup keeps 5-14 and 1.
+		insertHistory(t, s, a, 1, hash(1), collectors.HistoryServedSuccess, nil)
+		for v := 2; v <= 14; v++ {
+			h := hash(v)
+			if v == 3 {
+				h = hash(12)
+			}
+			insertHistory(t, s, a, v, h, collectors.HistoryRolledBack, nil)
+		}
+		// The neighbour's 3 rows and the other organization's 14 rows (which
+		// reuse version 2's hash) are not A's to trim beyond their own rule.
+		for v := 1; v <= 3; v++ {
+			insertHistory(t, s, neighbour, v, hash(100+v), collectors.HistoryOffered, nil)
+		}
+		for v := 1; v <= 11; v++ {
+			insertHistory(t, s, b, v, hash(2), collectors.HistoryOffered, nil)
+		}
+		for _, v := range []int{1, 2, 3, 4, 12, 14, 101} {
+			insertRecipe(t, s, OrgA, pubA, hash(v), `{}`)
+		}
+		insertRecipe(t, s, OrgB, pubB, hash(2), `{}`)
+		insertRecipe(t, s, OrgA, pubA, hash(999), `{}`) // no row ever pointed to it
+
+		// Deleted: history 2, 3, 4 and B's version 1; recipes of A's hashes 2,
+		// 3, 4 and 999 (version 3 held hash 12, not hash 3; version 12
+		// still holds hash 12, so its recipe stays).
+		result, err := s.Collectors.Cleanup(ctx, Now)
+		if err != nil || !result.Held || result.Deleted != 3+1+4 {
+			t.Fatalf("Cleanup = %+v, %v; want 8 deleted (3+1 history rows, 4 recipes)", result, err)
+		}
+		var versions []int
+		for _, h := range history(t, s, a) {
+			versions = append(versions, h.Version)
+		}
+		if want := []int{1, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14}; !reflect.DeepEqual(versions, want) {
+			t.Fatalf("A's versions = %v, want %v", versions, want)
+		}
+		if n := len(history(t, s, neighbour)); n != 3 {
+			t.Fatalf("the neighbour keeps %d rows, want 3", n)
+		}
+		if n := len(history(t, s, b)); n != 10 {
+			t.Fatalf("B keeps %d rows, want 10", n)
+		}
+		for v, want := range map[int]int{1: 1, 2: 0, 3: 0, 4: 0, 12: 1, 14: 1, 101: 1, 999: 0} {
+			if n, _, _ := recipes(t, s, OrgA, hash(v)); n != want {
+				t.Fatalf("A's recipe of version %d: %d rows, want %d", v, n, want)
+			}
+		}
+		if n, _, _ := recipes(t, s, OrgB, hash(2)); n != 1 {
+			t.Fatalf("B's recipe of a hash only A's deleted row had: %d rows, want 1", n)
+		}
+		if result, err := s.Collectors.Cleanup(ctx, Now); err != nil || result.Deleted != 0 {
+			t.Fatalf("a second Cleanup = %+v, %v; want nothing", result, err)
+		}
+	})
+}
+
 // A Cleanup whose context has ended fails, holding no lock, and deletes
 // nothing: the next run deletes what it didn't.
 func TestACleanupOnAnEndedContextFailsAndDeletesNothing(t *testing.T) {

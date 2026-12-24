@@ -116,6 +116,10 @@ const (
 	// CleanupBatchSize is how many error rows one of Cleanup's transactions
 	// deletes.
 	CleanupBatchSize = 1000
+	// HistoryKept is how many config_hist rows a collector keeps: Cleanup
+	// deletes the rest, except its newest served_success (the rollback
+	// target).
+	HistoryKept = 10
 )
 
 // CleanupLockKey is the transaction-level advisory lock Cleanup takes with
@@ -579,7 +583,8 @@ type ErrorPage struct {
 
 // CleanupResult is what Cleanup did.
 type CleanupResult struct {
-	// Deleted is how many error rows it deleted.
+	// Deleted is how many rows it deleted: error rows, history rows and
+	// recipes together.
 	Deleted int
 	// Held is whether it held the advisory lock; false when another
 	// replica's Cleanup held it, and Deleted is then 0.
@@ -820,8 +825,10 @@ type Store interface {
 	// ErrInvalid for a limit outside 1 to MaxListLimit.
 	ListErrors(ctx context.Context, organizationID, fleetID, collectorID uuid.UUID, limit int, after *ErrorCursor) (ErrorPage, error)
 	// Cleanup deletes every organization's error rows reported before
-	// cutoff, in batches, each under the advisory lock CleanupLockKey; it
-	// stops when another Cleanup holds the lock.
+	// cutoff and each collector's config_hist rows beyond its newest
+	// HistoryKept (but its newest served_success), in batches, then the
+	// recipes no history row points to, each under the advisory lock
+	// CleanupLockKey; it stops when another Cleanup holds the lock.
 	Cleanup(ctx context.Context, cutoff time.Time) (CleanupResult, error)
 	// List returns a page of the fleet's collectors (see ListOptions).
 	// ErrFleetNotFound; ErrInvalid; ErrInvalidCursor.

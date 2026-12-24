@@ -946,13 +946,23 @@ func (s *Postgres) Cleanup(ctx context.Context, cutoff time.Time) (result Cleanu
 	ctx, end := telemetry.StartDBSpan(ctx, "collectors.cleanup")
 	defer func() { end(err) }()
 	cutoff = at(cutoff)
-	for {
-		var held bool
-		var deleted int64
+	// locked runs fn in a transaction that holds the advisory lock; held is
+	// false (and fn not run) when another replica's Cleanup holds it.
+	locked := func(fn func(tx pgx.Tx) (int64, error)) (held bool, deleted int64, err error) {
 		err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 			if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, CleanupLockKey).Scan(&held); err != nil || !held {
 				return err
 			}
+			deleted, err = fn(tx)
+			return err
+		})
+		if err != nil {
+			err = fmt.Errorf("collectors: cleanup: %w", err)
+		}
+		return held, deleted, err
+	}
+	for {
+		held, deleted, err := locked(func(tx pgx.Tx) (int64, error) {
 			tag, err := tx.Exec(ctx, `
 				delete from opamp_server.collector_errors
 				 where ctid = any (array (
@@ -961,11 +971,37 @@ func (s *Postgres) Cleanup(ctx context.Context, cutoff time.Time) (result Cleanu
 				          where reported_at < $1
 				          limit $2))`,
 				cutoff, CleanupBatchSize)
-			deleted = tag.RowsAffected()
-			return err
+			if err != nil {
+				return 0, err
+			}
+			errorsDeleted := tag.RowsAffected()
+			// Each collector's rows past its newest HistoryKept, but its
+			// newest served_success: the rollback target survives.
+			tag, err = tx.Exec(ctx, `
+				delete from opamp_server.config_hist h
+				 using (select organization_id, collector_instance_id, version
+				          from (select organization_id, collector_instance_id, version,
+				                       row_number() over w as n,
+				                       max(version) filter (where status = 'served_success') over w2 as success
+				                  from opamp_server.config_hist
+				                window w as (partition by organization_id, collector_instance_id order by version desc),
+				                       w2 as (partition by organization_id, collector_instance_id)) ranked
+				         where n > $1 and version is distinct from success
+				         limit $2) doomed
+				 where h.organization_id = doomed.organization_id
+				   and h.collector_instance_id = doomed.collector_instance_id
+				   and h.version = doomed.version`,
+				HistoryKept, CleanupBatchSize)
+			if err != nil {
+				return 0, err
+			}
+			// Under the batch size in all means neither kind filled its
+			// batch, so none is left; a total over it may cost one more,
+			// empty, round.
+			return errorsDeleted + tag.RowsAffected(), nil
 		})
 		if err != nil {
-			return result, fmt.Errorf("collectors: cleanup: %w", err)
+			return result, err
 		}
 		if !held {
 			return result, nil
@@ -973,9 +1009,29 @@ func (s *Postgres) Cleanup(ctx context.Context, cutoff time.Time) (result Cleanu
 		result.Held = true
 		result.Deleted += int(deleted)
 		if deleted < CleanupBatchSize {
-			return result, nil
+			break
 		}
 	}
+	// The recipes no history row of their organization points to: one
+	// set-based anti-join for the whole run (config_hist has no index on the
+	// hash, so a join per batch would scan the history each time).
+	held, deleted, err := locked(func(tx pgx.Tx) (int64, error) {
+		tag, err := tx.Exec(ctx, `
+			delete from opamp_server.rendered_configs r
+			 where not exists (
+			         select 1
+			           from opamp_server.config_hist h
+			          where h.organization_id = r.organization_id
+			            and h.config_hash = r.config_hash)`)
+		return tag.RowsAffected(), err
+	})
+	if err != nil {
+		return result, err
+	}
+	if held {
+		result.Deleted += int(deleted)
+	}
+	return result, nil
 }
 
 // List returns a page of the fleet's collectors in o's order, by keyset on
