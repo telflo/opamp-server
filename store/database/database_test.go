@@ -1176,6 +1176,14 @@ var wantForeignKeys = map[string]string{
 		"REFERENCES opamp_server.variable_groups(organization_id, id)",
 	"fk_collector_instances_pinned_variable_group": "FOREIGN KEY (organization_id, pinned_variable_group_id) " +
 		"REFERENCES opamp_server.variable_groups(organization_id, id)",
+	// Migration 00014: a collector's config history and a publication's
+	// recipes.
+	"fk_config_hist_organization": organizationCascade,
+	"fk_config_hist_collector_instance": "FOREIGN KEY (organization_id, collector_instance_id) " +
+		"REFERENCES opamp_server.collector_instances(organization_id, id) ON DELETE CASCADE",
+	"fk_rendered_configs_organization": organizationCascade,
+	"fk_rendered_configs_publication": "FOREIGN KEY (organization_id, publication_id) " +
+		"REFERENCES opamp_server.publications(organization_id, id) ON DELETE CASCADE",
 	// Migration 00013: a key's organizations, and the key, the server's own
 	// row, which carries no organization.
 	"fk_api_key_organizations_organization": organizationCascade,
@@ -1404,6 +1412,11 @@ var migrationSteps = map[int64]migrationStep{
 		relationGrants("api_keys", "SELECT", "INSERT"),
 		columnUpdates("api_keys", "name", "description", "revoked_at", "last_used_at"),
 		relationGrants("api_key_organizations", "SELECT", "INSERT"))},
+	14: {[]string{"config_hist", "rendered_configs"}, slices.Concat(
+		relationGrants("config_hist", "SELECT", "INSERT", "DELETE"),
+		columnUpdates("config_hist", "status", "pushed_at", "changed_at"),
+		relationGrants("rendered_configs", "SELECT", "INSERT", "DELETE"),
+		columnUpdates("fleets", "config_rollback"))},
 }
 
 // grantsAt is what telflo_opamp_server_runtime holds with the schema at version:
@@ -1444,7 +1457,11 @@ func assertTablesAt(t *testing.T, pool *pgxpool.Pool, version int64) {
 // their stamps and the marker may be updated. Migration 00013: a key and
 // its organizations are inserted and never deleted; only its name, its
 // description, its revocation and its last use change, never its secret,
-// its organizations or its expiry.
+// its organizations or its expiry. Migration 00014: a collector's config
+// history and a publication's rendered recipes are added and removed (by
+// the purge and the cascades); a history row changes only its status, when
+// it was pushed and when it changed, never its version or its hash; a
+// fleet's rollback mode may be updated.
 var wantRuntimeGrants = []string{
 	"column opamp_server.api_keys.description UPDATE",
 	"column opamp_server.api_keys.last_used_at UPDATE",
@@ -1477,9 +1494,13 @@ var wantRuntimeGrants = []string{
 	"column opamp_server.collector_instances.served_sha256 UPDATE",
 	"column opamp_server.collector_instances.served_variables_stamp UPDATE",
 	"column opamp_server.collector_instances.updated_at UPDATE",
+	"column opamp_server.config_hist.changed_at UPDATE",
+	"column opamp_server.config_hist.pushed_at UPDATE",
+	"column opamp_server.config_hist.status UPDATE",
 	"column opamp_server.enrollment_tokens.do_refresh UPDATE",
 	"column opamp_server.enrollment_tokens.expires_at UPDATE",
 	"column opamp_server.enrollment_tokens.revoked_at UPDATE",
+	"column opamp_server.fleets.config_rollback UPDATE",
 	"column opamp_server.fleets.label UPDATE",
 	"column opamp_server.fleets.status UPDATE",
 	"column opamp_server.fleets.updated_at UPDATE",
@@ -1518,6 +1539,9 @@ var wantRuntimeGrants = []string{
 	"relation opamp_server.collector_instances DELETE",
 	"relation opamp_server.collector_instances INSERT",
 	"relation opamp_server.collector_instances SELECT",
+	"relation opamp_server.config_hist DELETE",
+	"relation opamp_server.config_hist INSERT",
+	"relation opamp_server.config_hist SELECT",
 	"relation opamp_server.enrollment_token_events INSERT",
 	"relation opamp_server.enrollment_token_events SELECT",
 	"relation opamp_server.enrollment_tokens INSERT",
@@ -1534,6 +1558,9 @@ var wantRuntimeGrants = []string{
 	"relation opamp_server.publications DELETE",
 	"relation opamp_server.publications INSERT",
 	"relation opamp_server.publications SELECT",
+	"relation opamp_server.rendered_configs DELETE",
+	"relation opamp_server.rendered_configs INSERT",
+	"relation opamp_server.rendered_configs SELECT",
 	"relation opamp_server.variable_group_overrides DELETE",
 	"relation opamp_server.variable_group_overrides INSERT",
 	"relation opamp_server.variable_group_overrides SELECT",
