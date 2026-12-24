@@ -58,6 +58,15 @@ type decideCase struct {
 	want want
 }
 
+// sharedCase is a case of the shared table: supWant, when set, is
+// decideSupervisorRollback's expectation where it differs from want.
+type sharedCase struct {
+	name    string
+	in      rollbackInput
+	want    want
+	supWant *want
+}
+
 func runCases(t *testing.T, cases []decideCase, decide func(rollbackInput) decision) {
 	t.Helper()
 	for _, c := range cases {
@@ -264,35 +273,35 @@ func TestSupervisorFailedLatestStillDeliversANewConfig(t *testing.T) {
 
 func TestBothFlowsShareTheseRules(t *testing.T) {
 	const served = collectors.HistoryServedSuccess
-	cases := []decideCase{
+	cases := []sharedCase{
 		{"the upgrade: no rows, collector APPLIED for Wanted",
 			with(base(), func(in *rollbackInput) { in.Status = collectors.StatusApplied; in.ReportAt = at(0) }),
-			want{insert: "served_success"}},
+			want{insert: "served_success"}, nil},
 		{"no rows, collector FAILED for Wanted",
 			with(base(), func(in *rollbackInput) { in.Status = collectors.StatusFailed; in.ReportAt = at(0) }),
-			want{insert: "offered", push: pushLatest}},
+			want{insert: "offered", push: pushLatest}, nil},
 		{"no rows, collector APPLYING for Wanted",
 			with(base(), func(in *rollbackInput) { in.Status = collectors.StatusApplying; in.ReportAt = at(0) }),
-			want{insert: "offered", push: pushLatest}},
+			want{insert: "offered", push: pushLatest}, nil},
 		{"no rows, collector APPLIED for another hash",
 			with(base(), func(in *rollbackInput) { in.Status = collectors.StatusApplied; in.Reported = "OLD" }),
-			want{insert: "offered", push: pushLatest}},
+			want{insert: "offered", push: pushLatest}, nil},
 		{"Wanted differs from the latest",
 			with(base(), func(in *rollbackInput) { in.Latest = hrow("OLD", served, at(-5)); in.Reported = "OLD" }),
-			want{insert: "offered", push: pushLatest}},
+			want{insert: "offered", push: pushLatest}, nil},
 		{"latest served_success, collector reports it",
 			with(base(), func(in *rollbackInput) { in.Latest = hrow("A", served, at(-5)) }),
-			want{}},
+			want{}, nil},
 		{"latest served_success, collector reports another hash, reports status: push and ask for the full state",
 			with(base(), func(in *rollbackInput) { in.Latest = hrow("A", served, at(-5)); in.Reported = "OTHER" }),
-			want{push: pushLatest, fullState: true}},
+			want{push: pushLatest, fullState: true}, nil},
 		{"latest served_success, collector reports another hash, no status capability: nothing",
 			with(base(), func(in *rollbackInput) {
 				in.Latest = hrow("A", served, at(-5))
 				in.Reported = "OTHER"
 				in.ReportsStatus = false
 			}),
-			want{}},
+			want{}, nil},
 		{"TestAReportFromThePushsOwnPollDoesntCount: ReportAt equals PushedAt, treated as no answer",
 			with(base(), func(in *rollbackInput) {
 				in.Latest = hrow("A", collectors.HistoryOffered, at(0))
@@ -301,7 +310,7 @@ func TestBothFlowsShareTheseRules(t *testing.T) {
 				in.Reported = "A"
 				in.FullStateDue = false
 			}),
-			want{push: pushLatest, fullState: true}},
+			want{push: pushLatest, fullState: true}, &want{}},
 		{"a report from the push's own poll, collector reports another hash: not rolled back",
 			with(base(), func(in *rollbackInput) {
 				in.Latest = hrow("A", collectors.HistoryOffered, at(0))
@@ -310,23 +319,90 @@ func TestBothFlowsShareTheseRules(t *testing.T) {
 				in.Reported = "OLD"
 				in.FullStateDue = false
 			}),
-			want{push: pushLatest, fullState: true}},
+			want{push: pushLatest, fullState: true}, &want{}},
+		{"newVersion comes after #3: counted FAILED for an offered row, a target, Wanted differs (telflo)",
+			with(base(), func(in *rollbackInput) {
+				in.Latest = hrow("A", collectors.HistoryOffered, at(-5))
+				in.ReportAt = at(-4)
+				in.Status = collectors.StatusFailed
+				in.Target = target("P")
+				in.Wanted = "B"
+			}),
+			want{set: "rolled_back", push: pushTarget}, &want{insert: "offered", push: pushLatest}},
+		{"newVersion comes after #3: counted APPLIED for the latest, Wanted differs (supervisor)",
+			with(base(), func(in *rollbackInput) {
+				in.Latest = hrow("A", collectors.HistoryOffered, at(-5))
+				in.ReportAt = at(-4)
+				in.Status = collectors.StatusApplied
+				in.Wanted = "B"
+			}),
+			want{set: "served_success"}, &want{set: "served_success"}},
+		{"a counted APPLYING for the latest, Wanted differs: a new version",
+			with(base(), func(in *rollbackInput) {
+				in.Latest = hrow("A", collectors.HistoryOffered, at(-5))
+				in.ReportAt = at(-1)
+				in.Status = collectors.StatusApplying
+				in.Wanted = "B"
+			}),
+			want{insert: "offered", push: pushLatest}, nil},
+		{"a counted APPLYING for the latest, Wanted the same: nothing pushed",
+			with(base(), func(in *rollbackInput) {
+				in.Latest = hrow("A", collectors.HistoryOffered, at(-5))
+				in.ReportAt = at(-1)
+				in.Status = collectors.StatusApplying
+				in.FullStateDue = false
+			}),
+			want{}, nil},
+		{"a failed row with a counted FAILED and a target: not rolled back again",
+			with(base(), func(in *rollbackInput) {
+				in.Latest = hrow("A", collectors.HistoryFailed, at(-5))
+				in.ReportAt = at(-4)
+				in.Status = collectors.StatusFailed
+				in.Target = target("P")
+			}),
+			want{push: pushLatest, fullState: true}, &want{}},
+		{"a served_success row with a counted APPLIED for its hash: not re-marked",
+			with(base(), func(in *rollbackInput) {
+				in.Latest = hrow("A", collectors.HistoryServedSuccess, at(-5))
+				in.ReportAt = at(-4)
+				in.Status = collectors.StatusApplied
+			}),
+			want{}, nil},
+		{"a rolled_back row with a counted APPLIED for its hash: not re-marked",
+			with(base(), func(in *rollbackInput) {
+				in.Latest = hrow("A", collectors.HistoryRolledBack, at(-5))
+				in.ReportAt = at(-4)
+				in.Status = collectors.StatusApplied
+			}),
+			want{}, nil},
+		{"a served_success row with a counted APPLIED for another hash: not rolled_back",
+			with(base(), func(in *rollbackInput) {
+				in.Latest = hrow("A", collectors.HistoryServedSuccess, at(-5))
+				in.ReportAt = at(-4)
+				in.Status = collectors.StatusApplied
+				in.Reported = "OTHER"
+			}),
+			want{push: pushLatest, fullState: true}, nil},
 	}
 	t.Run("telflo_rollback", func(t *testing.T) {
-		runCases(t, cases, func(in rollbackInput) decision { return decideTelfloRollback(in, true) })
+		runCases(t, shared(cases, false), func(in rollbackInput) decision { return decideTelfloRollback(in, true) })
 	})
 	t.Run("supervisor_rollback", func(t *testing.T) {
-		// Its #14 asks for the full state and never pushes: the two
-		// offered-and-pushed cases differ only there, never in the status.
-		sup := append([]decideCase(nil), cases...)
-		for i := range sup {
-			if sup[i].want.push == pushLatest && sup[i].want.insert == "" && sup[i].in.Latest != nil &&
-				sup[i].in.Latest.Status == collectors.HistoryOffered {
-				sup[i].want = want{}
-			}
-		}
-		runCases(t, sup, decideSupervisorRollback)
+		runCases(t, shared(cases, true), decideSupervisorRollback)
 	})
+}
+
+// shared is the table's cases for one flow.
+func shared(cases []sharedCase, supervisor bool) []decideCase {
+	var out []decideCase
+	for _, c := range cases {
+		w := c.want
+		if supervisor && c.supWant != nil {
+			w = *c.supWant
+		}
+		out = append(out, decideCase{c.name, c.in, w})
+	}
+	return out
 }
 
 func TestNeedsTarget(t *testing.T) {

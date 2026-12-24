@@ -83,38 +83,38 @@ func newVersion(in rollbackInput) (decision, bool) {
 // never pushes a target.
 func decideTelfloRollback(in rollbackInput, rollback bool) decision {
 	L := in.Latest
-	if L != nil && in.Reported == L.SHA256 && counts(L, in.ReportAt) { // #3, #4
+	if L != nil && in.Reported == L.SHA256 && counts(L, in.ReportAt) { // telflo-rollback-workflow.drawio #3, #4
 		if L.Status == collectors.HistoryOffered && (in.Status == collectors.StatusFailed ||
-			in.Status == collectors.StatusApplying && in.Now.Sub(*in.ReportAt) > StuckThreshold) { // #5
-			if rollback && in.Target != nil { // #6
+			in.Status == collectors.StatusApplying && in.Now.Sub(*in.ReportAt) > StuckThreshold) { // telflo-rollback-workflow.drawio #5
+			if rollback && in.Target != nil { // telflo-rollback-workflow.drawio #6
 				return decision{SetStatus: statusPtr(collectors.HistoryRolledBack), Push: pushTarget}
 			}
 			return decision{SetStatus: statusPtr(collectors.HistoryFailed)}
 		}
 		if (L.Status == collectors.HistoryOffered || L.Status == collectors.HistoryFailed) &&
-			in.Status == collectors.StatusApplied { // #7, #8
+			in.Status == collectors.StatusApplied { // telflo-rollback-workflow.drawio #7, #8
 			return decision{SetStatus: statusPtr(collectors.HistoryServedSuccess)}
 		}
 	}
-	if d, ok := newVersion(in); ok { // #9-#11
+	if d, ok := newVersion(in); ok { // telflo-rollback-workflow.drawio #9-#11
 		return d
 	}
-	if L.Status == collectors.HistoryRolledBack { // #12, #13
+	if L.Status == collectors.HistoryRolledBack { // telflo-rollback-workflow.drawio #12, #13
 		if in.Target != nil && in.Reported != in.Target.SHA256 {
 			return decision{Push: pushTarget}
 		}
 		return decision{}
 	}
-	if L.Status == collectors.HistoryFailed { // #13
+	if L.Status == collectors.HistoryFailed { // telflo-rollback-workflow.drawio #13
 		if L.PushedAt == nil || in.Now.Sub(*L.PushedAt) >= FullStateInterval {
 			return decision{Push: pushLatest, FullState: true}
 		}
 		return decision{}
 	}
-	if in.Reported == L.SHA256 && (L.Status == collectors.HistoryServedSuccess || counts(L, in.ReportAt)) { // #14, #15
+	if in.Reported == L.SHA256 && (L.Status == collectors.HistoryServedSuccess || counts(L, in.ReportAt)) { // telflo-rollback-workflow.drawio #14, #15
 		return decision{}
 	}
-	if in.ReportsStatus || L.PushedAt == nil { // #16
+	if in.ReportsStatus || L.PushedAt == nil { // telflo-rollback-workflow.drawio #16
 		return decision{Push: pushLatest, FullState: in.ReportsStatus}
 	}
 	return decision{}
@@ -124,27 +124,27 @@ func decideTelfloRollback(in rollbackInput, rollback bool) decision {
 // server records the supervisor's own rollback and never pushes a target.
 func decideSupervisorRollback(in rollbackInput) decision {
 	L := in.Latest
+	// FAILED for the latest and APPLYING go on to supervisor-rollback-workflow.drawio #7.
 	if L != nil && L.Status == collectors.HistoryOffered && counts(L, in.ReportAt) &&
-		in.Status == collectors.StatusApplied { // #3, #4
-		if in.Reported == L.SHA256 { // #5
+		in.Status == collectors.StatusApplied { // supervisor-rollback-workflow.drawio #3, #4
+		if in.Reported == L.SHA256 { // supervisor-rollback-workflow.drawio #5
 			return decision{SetStatus: statusPtr(collectors.HistoryServedSuccess)}
 		}
-		return decision{SetStatus: statusPtr(collectors.HistoryRolledBack)} // #6
-		// FAILED for the latest and APPLYING go on to #7.
+		return decision{SetStatus: statusPtr(collectors.HistoryRolledBack)} // supervisor-rollback-workflow.drawio #6
 	}
-	if d, ok := newVersion(in); ok { // #7-#9
+	if d, ok := newVersion(in); ok { // supervisor-rollback-workflow.drawio #7-#9
 		return d
 	}
-	if L.Status == collectors.HistoryRolledBack || L.Status == collectors.HistoryFailed { // #10, #11
+	if L.Status == collectors.HistoryRolledBack || L.Status == collectors.HistoryFailed { // supervisor-rollback-workflow.drawio #10, #11
 		return decision{}
 	}
-	if in.Reported == L.SHA256 && (L.Status == collectors.HistoryServedSuccess || counts(L, in.ReportAt)) { // #12, #13
+	if in.Reported == L.SHA256 && (L.Status == collectors.HistoryServedSuccess || counts(L, in.ReportAt)) { // supervisor-rollback-workflow.drawio #12, #13
 		return decision{}
 	}
-	if L.Status == collectors.HistoryOffered && L.PushedAt != nil { // #14, #15
+	if L.Status == collectors.HistoryOffered && L.PushedAt != nil { // supervisor-rollback-workflow.drawio #14, #15
 		return decision{FullState: in.FullStateDue}
 	}
-	if in.ReportsStatus || L.PushedAt == nil { // #16
+	if in.ReportsStatus || L.PushedAt == nil { // supervisor-rollback-workflow.drawio #16
 		return decision{Push: pushLatest, FullState: in.ReportsStatus}
 	}
 	return decision{}
