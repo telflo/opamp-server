@@ -434,6 +434,10 @@ type PollRequest struct {
 	InstanceUID    uuid.UUID
 	TokenID        uuid.UUID
 	At             time.Time
+	// ReadsTargets is whether the poll reads the rollback target's hash for
+	// a rolled_back latest row (PollResult.TargetSHA256): false in
+	// supervisor_rollback, which never pushes one, so the subquery isn't run.
+	ReadsTargets bool
 }
 
 // PollResult is what Poll answers.

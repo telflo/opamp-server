@@ -27,6 +27,11 @@ do. Each release's binaries, image and chart are on its
   `telflo.automatic_config_rollback` attribute doesn't match its fleet's
   mode: `true` is required for a `supervisor_rollback` fleet and refused
   for the others.
+- **Breaking:** the `opamp.outcome` span attribute's values changed on the
+  poll: `config_redelivered` is gone, and `config_rolled_back`,
+  `rollback_target_pushed`, `config_repushed`, `config_marked_failed`,
+  `supervisor_rolled_back`, `history_conflict` and `rollback_mode_mismatch`
+  are new. A dashboard or alert keyed on `config_redelivered` must change.
 - A fleet has a `configRollback`: `telflo_rollback` (the default),
   `no_rollback` or `supervisor_rollback`, set on create and switched between
   the first two with `PATCH`. `supervisor_rollback` is fixed for the fleet's

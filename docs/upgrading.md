@@ -26,9 +26,12 @@ the image or the chart.
 - **Every fleet becomes `telflo_rollback`**: from the upgrade, a collector's
   first failed configuration is rolled back to the last one it ran
   successfully. Switch a fleet to `no_rollback` to keep the old behaviour
-  (`PATCH …/fleets/{f}` with `{"configRollback": "no_rollback"}`). No
-  collector is pushed anything by the upgrade: one already running its
-  configuration starts its history there.
+  (`PATCH …/fleets/{f}` with `{"configRollback": "no_rollback"}`). A
+  collector already running its configuration reports APPLIED and is pushed
+  nothing; its history starts there. A collector with no history gets one
+  push if it reports FAILED or APPLYING for its wanted configuration, is
+  drifted (APPLIED for another one), or has no stored status (no `0x1000`
+  capability, or it never reported).
 - **Your client must accept the `rolledBack` sync value** and its count in
   the fleet summaries before you deploy: telflo ships that first.
 - **`DELETE …/configurations/{c}/publications` is gone.** Delete a

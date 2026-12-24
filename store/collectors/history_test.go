@@ -119,7 +119,7 @@ func insertWrite(after int, sha string, at time.Time, values map[string]string) 
 func pollOf(t *testing.T, s *Stores, c fleets.Creation, got collectors.Collector) collectors.PollResult {
 	t.Helper()
 	r, err := s.Collectors.Poll(ctx, collectors.PollRequest{OrganizationID: got.OrganizationID, FleetID: c.Fleet.ID,
-		InstanceUID: got.InstanceUID, TokenID: c.RotateTokenID, At: Now})
+		InstanceUID: got.InstanceUID, TokenID: c.RotateTokenID, At: Now, ReadsTargets: true})
 	if err != nil || !r.Found || r.Collector.ID != got.ID {
 		t.Fatalf("Poll = %+v, %v", r, err)
 	}
@@ -193,6 +193,12 @@ func TestPollReadsTheRollbackTargetsHashForARolledBackLatestRow(t *testing.T) {
 		}
 		if r := pollOf(t, s, c, enroll(t, s, c, "edge-empty", Now)); r.TargetSHA256 != nil {
 			t.Fatalf("no rows: TargetSHA256 = %s; want nil", *r.TargetSHA256)
+		}
+		// A poll that doesn't read targets (supervisor_rollback) leaves it nil.
+		r, err := s.Collectors.Poll(ctx, collectors.PollRequest{OrganizationID: rolled.OrganizationID, FleetID: c.Fleet.ID,
+			InstanceUID: rolled.InstanceUID, TokenID: c.RotateTokenID, At: Now, ReadsTargets: false})
+		if err != nil || !r.Found || r.TargetSHA256 != nil {
+			t.Fatalf("ReadsTargets false: TargetSHA256 = %v, %v; want nil", r.TargetSHA256, err)
 		}
 	})
 }

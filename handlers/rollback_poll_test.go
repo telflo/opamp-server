@@ -179,6 +179,31 @@ func TestTelfloRollbackPushesTheLastConfigThatWorked(t *testing.T) {
 	x.wantHistory("A running", c, uid, rollbackA, collectors.HistoryServedSuccess, rollbackB, collectors.HistoryRolledBack)
 }
 
+// A fleet switched from telflo_rollback to no_rollback keeps the rollbacks
+// it made: the rollback's push lost, the collector still reports FAILED for
+// the bad hash, and the next poll pushes the target again
+// (telflo-rollback-workflow.drawio #13; the modes differ only at #6).
+func TestARollbackPushLostAfterTheFleetSwitchesToNoRollbackIsPushedAgain(t *testing.T) {
+	x := newHarness(t, testStores(t))
+	c := x.fleet(storetest.OrgA, "edge-prod", fleets.TypeServer)
+	uid, seq := appliedThenB(x, c)
+
+	answer, outcome := x.pollOutcome(rotate(c), message(uid, seq, withoutDescription(), statusOf(rollbackB, statusFailed)))
+	if got := pushed(t, answer); got != rollbackA || outcome != outcomeRolledBack {
+		t.Fatalf("FAILED for B: pushed %q, outcome %s; want A, %s", got, outcome, outcomeRolledBack)
+	}
+
+	// The fleet is switched; the push never reached the collector.
+	switched := c
+	switched.Fleet.ConfigRollback = fleets.NoRollback
+	x.clock.Advance(5 * time.Second)
+	answer, outcome = x.pollOutcome(rotate(switched), message(uid, seq+1, withoutDescription(), statusOf(rollbackB, statusFailed)))
+	if got := pushed(t, answer); got != rollbackA {
+		t.Fatalf("after the switch: pushed %q (outcome %s); want A again", got, outcome)
+	}
+	x.wantHistory("still rolled back", c, uid, rollbackA, collectors.HistoryServedSuccess, rollbackB, collectors.HistoryRolledBack)
+}
+
 // no_rollback: a FAILED for B marks v2 failed and pushes nothing
 // (telflo-rollback-workflow.drawio #6); B is sent again, asking for the
 // full state, once FullStateInterval has passed since its push (#13), not

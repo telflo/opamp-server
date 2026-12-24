@@ -459,12 +459,12 @@ func (s *Postgres) enroll(ctx context.Context, tx pgx.Tx, e Enrollment, desired 
 // generation (the variables cache's key), and the collector's newest
 // config_hist row (by the primary key, backwards: one index seek), all in
 // the same one statement. Only when that row is rolled_back, the rollback
-// target's hash too (rollbackTargetStatement's row: the CASE evaluates its
-// subquery for that row alone), so a collector running its target reads
+// target's hash too, when $7 (rollbackTargetStatement's row: the CASE
+// evaluates its subquery for that row alone), so a collector running its target reads
 // nothing more.
 //
 //	$1 organization, $2 instance uid, $3 token, $4 the token's fleet,
-//	$5 now, $6 now less HeartbeatCoalesce
+//	$5 now, $6 now less HeartbeatCoalesce, $7 whether the poll reads targets
 var pollStatement = `
 	with before as (
 	  select ` + selectList("c", true) + `
@@ -482,7 +482,7 @@ var pollStatement = `
 	       exists (select 1 from touched),` + resolutionColumns("b") + `,
 	       o.variables_revision, o.generation,
 	       h.version, h.config_hash, h.status, h.pushed_at,
-	       case when h.status = 'rolled_back' then (
+	       case when $7 and h.status = 'rolled_back' then (
 	         select t.config_hash
 	           from opamp_server.config_hist t
 	           join opamp_server.rendered_configs r
@@ -507,7 +507,7 @@ func (s *Postgres) Poll(ctx context.Context, p PollRequest) (r PollResult, err e
 	defer func() { end(err) }()
 	now := at(p.At)
 	rows, err := s.pool.Query(ctx, pollStatement,
-		p.OrganizationID, p.InstanceUID, p.TokenID, p.FleetID, now, now.Add(-HeartbeatCoalesce))
+		p.OrganizationID, p.InstanceUID, p.TokenID, p.FleetID, now, now.Add(-HeartbeatCoalesce), p.ReadsTargets)
 	if err != nil {
 		return PollResult{}, fmt.Errorf("collectors: poll: %w", err)
 	}

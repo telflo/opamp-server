@@ -76,21 +76,31 @@ func reportsTarget(in rollbackInput, targetSHA256 *string) bool {
 		targetSHA256 != nil && *targetSHA256 == in.Reported
 }
 
-// needsTarget reports whether the poll must read the rollback target: only
-// where the decision may push it, in telflo_rollback (modeOf). Either the
-// latest row is rolled_back, still wanted (no new version), and has a
-// target the collector doesn't report (telflo-rollback-workflow.drawio
-// #13); or it is offered and the collector's report for its hash counts
-// and is failedOrStuck (#5, #6).
+// readsTargets is whether a poll reads the rollback targets at all: in
+// every mode but supervisor_rollback, which never pushes one ("" is
+// telflo_rollback). It is PollRequest.ReadsTargets.
+func readsTargets(mode fleets.RollbackMode) bool {
+	return modeOf(mode) != fleets.SupervisorRollback
+}
+
+// needsTarget reports whether the poll must read the rollback target, only
+// where the decision may push it. A rolled_back latest, still wanted (no
+// new version), with a target the collector doesn't report, in
+// telflo_rollback and no_rollback alike (telflo-rollback-workflow.drawio
+// #13: the two modes differ only at #6, and a fleet switched to no_rollback
+// keeps the rollbacks it made); an offered latest whose report for its hash
+// counts and is failedOrStuck, in telflo_rollback alone (#5, #6).
+// supervisor_rollback never reads one.
 func needsTarget(mode fleets.RollbackMode, in rollbackInput, targetSHA256 *string) bool {
-	if modeOf(mode) != fleets.TelfloRollback || in.Latest == nil {
+	if !readsTargets(mode) || in.Latest == nil {
 		return false
 	}
 	switch in.Latest.Status {
-	case collectors.HistoryRolledBack:
+	case collectors.HistoryRolledBack: // telflo-rollback-workflow.drawio #13
 		return targetSHA256 != nil && !reportsTarget(in, targetSHA256) && in.Wanted == in.Latest.SHA256
-	case collectors.HistoryOffered:
-		return in.Reported == in.Latest.SHA256 && counts(in.Latest, in.ReportAt) && failedOrStuck(in)
+	case collectors.HistoryOffered: // telflo-rollback-workflow.drawio #6
+		return modeOf(mode) == fleets.TelfloRollback &&
+			in.Reported == in.Latest.SHA256 && counts(in.Latest, in.ReportAt) && failedOrStuck(in)
 	}
 	return false
 }

@@ -107,6 +107,7 @@ github.com/telflo/opamp-server/handlers TestARecreatedOrganizationIsNeverServedT
 github.com/telflo/opamp-server/handlers TestARenderOverOneMiBIsNotPushedAndRecordsOneErrorRow
 github.com/telflo/opamp-server/handlers TestAReplicaHasItsOwnVariablesCache
 github.com/telflo/opamp-server/handlers TestARolledBackCollectorRunningItsTargetReadsNoTarget
+github.com/telflo/opamp-server/handlers TestARollbackPushLostAfterTheFleetSwitchesToNoRollbackIsPushedAgain
 github.com/telflo/opamp-server/handlers TestARotatedTokenInItsGraceIsPushedTheNewestOne
 github.com/telflo/opamp-server/handlers TestASteadyPollIsOneStoreCall
 github.com/telflo/opamp-server/handlers TestAStoreFailureAnswers503

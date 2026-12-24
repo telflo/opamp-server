@@ -408,8 +408,9 @@ func shared(cases []sharedCase, supervisor bool) []decideCase {
 // for its hash counts and is FAILED or stuck APPLYING (failedOrStuck), or a
 // rolled_back latest, still wanted, whose target (the poll statement's
 // hash) isn't what the collector reports.
-// Never in supervisor_rollback or no_rollback; an unset mode is
-// telflo_rollback.
+// The rolled_back read is made in no_rollback too (a fleet switched keeps
+// its rollbacks); the offered read in telflo_rollback alone; never in
+// supervisor_rollback. An unset mode is telflo_rollback.
 func TestNeedsTarget(t *testing.T) {
 	offered := hrow("A", collectors.HistoryOffered, at(-5))
 	rolled := hrow("A", collectors.HistoryRolledBack, at(-5))
@@ -446,8 +447,9 @@ func TestNeedsTarget(t *testing.T) {
 		{"unset, rolled_back, reporting another hash", "", rolled, "", "C", nil, hash("B"), true, ""},
 		{"unset, offered with a counted FAILED", "", offered, collectors.StatusFailed, "A", at(-1), nil, true, ""},
 		{"supervisor, rolled_back", fleets.SupervisorRollback, rolled, "", "C", nil, hash("B"), false, ""},
+		{"no_rollback, rolled_back, not on its target", fleets.NoRollback, rolled, "", "C", nil, hash("B"), true, ""},
+		{"no_rollback, rolled_back, on its target", fleets.NoRollback, rolled, collectors.StatusApplied, "B", at(-1), hash("B"), false, ""},
 		{"supervisor, offered with a counted FAILED", fleets.SupervisorRollback, offered, collectors.StatusFailed, "A", at(-1), nil, false, ""},
-		{"no_rollback, rolled_back", fleets.NoRollback, rolled, "", "C", nil, hash("B"), false, ""},
 		{"no_rollback, offered with a counted FAILED", fleets.NoRollback, offered, collectors.StatusFailed, "A", at(-1), nil, false, ""},
 	}
 	for _, c := range cases {

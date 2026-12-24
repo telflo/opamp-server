@@ -320,7 +320,7 @@ func (h *AgentHandler) serveUnassigned(ctx context.Context, q *poll, c collector
 func (h *AgentHandler) collector(ctx context.Context, q *poll) (collectors.PollResult, error) {
 	request := collectors.PollRequest{
 		OrganizationID: q.p.OrganizationID, FleetID: q.p.FleetID, InstanceUID: q.uid,
-		TokenID: q.p.TokenID, At: q.now,
+		TokenID: q.p.TokenID, At: q.now, ReadsTargets: readsTargets(q.p.FleetConfigRollback),
 	}
 	found, err := h.collectors.Poll(ctx, request)
 	if err != nil {
