@@ -1020,6 +1020,8 @@ func agree(t *testing.T, s *Stores, fleetID uuid.UUID, now time.Time) map[uuid.U
 			grid.InSync++
 		case collectors.Pending:
 			grid.Pending++
+		case collectors.RolledBack:
+			grid.RolledBack++
 		case collectors.Failed:
 			grid.Failed++
 		case collectors.Drifted:
@@ -1033,7 +1035,7 @@ func agree(t *testing.T, s *Stores, fleetID uuid.UUID, now time.Time) map[uuid.U
 		t.Fatal(err)
 	}
 	m := summaries[fleetID]
-	if m.InSync != grid.InSync || m.Pending != grid.Pending || m.Failed != grid.Failed || m.Drifted != grid.Drifted ||
+	if m.InSync != grid.InSync || m.Pending != grid.Pending || m.RolledBack != grid.RolledBack || m.Failed != grid.Failed || m.Drifted != grid.Drifted ||
 		m.Unassigned != grid.Unassigned || m.Collectors != len(page.Collectors) {
 		t.Fatalf("the fleet's counts %+v disagree with the grid's syncs %+v", m, grid)
 	}

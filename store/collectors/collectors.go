@@ -174,8 +174,11 @@ const (
 	// Pending: what resolves isn't what was served, or the collector hasn't
 	// reported since it was served, or it reports applying.
 	Pending Sync = "pending"
+	// RolledBack: not pending, and the collector's latest history row is
+	// rolled_back (the server's rollback or the supervisor's own).
+	RolledBack Sync = "rolled_back"
 	// Failed: what resolves was served, and the collector reports failing to
-	// apply it since.
+	// apply it since, or its latest history row is failed.
 	Failed Sync = "failed"
 	// Drifted: what resolves was served, and the collector reports applied
 	// on another hash since.
@@ -194,10 +197,12 @@ const (
 //     than the resolved one; when its served-variables marker is below the
 //     wanted stamp, resolved.VariablesStamp (no marker counts as 0); or
 //     when it hasn't reported since it was served;
-//  3. it reports failing: Failed;
-//  4. it reports applied: InSync on the served hash (the filled-in bytes'),
+//  3. its latest history row is rolled_back: RolledBack;
+//  4. its latest history row is failed, or it reports failing: Failed (a
+//     history failed reads failed whatever it reported since);
+//  5. it reports applied: InSync on the served hash (the filled-in bytes'),
 //     else Drifted;
-//  5. else Pending.
+//  6. else Pending.
 //
 // The served hash is the filled-in text's, so it is never compared with
 // the published version's own.
@@ -208,6 +213,10 @@ func SyncOf(resolved Resolution, c Collector) Sync {
 	case c.Served == nil || c.Served.ID != resolved.ID || marker(c) < resolved.VariablesStamp ||
 		c.ServedAt == nil || c.EffectiveAt == nil || c.EffectiveAt.Before(*c.ServedAt):
 		return Pending
+	case c.HistoryStatus != nil && *c.HistoryStatus == HistoryRolledBack:
+		return RolledBack
+	case c.HistoryStatus != nil && *c.HistoryStatus == HistoryFailed:
+		return Failed
 	case c.EffectiveStatus != nil && *c.EffectiveStatus == StatusFailed:
 		return Failed
 	case c.EffectiveStatus != nil && *c.EffectiveStatus == StatusApplied:
@@ -363,6 +372,10 @@ type Collector struct {
 	// UpdatedAt is when an operator last changed it (rename, move, pin):
 	// CreatedAt until then.
 	UpdatedAt time.Time
+	// HistoryStatus is the status of its latest config_hist row, nil
+	// without rows. Only what reads a sync fills it (List, Get, and Poll
+	// from the row it reads anyway); the other reads leave it nil.
+	HistoryStatus *HistoryStatus
 }
 
 // Listed is a collector as List and Get answer it: the row and what
@@ -575,8 +588,8 @@ type CleanupResult struct {
 
 // Summary is a fleet's counts: its collectors, by liveness (Online +
 // Warning + Unknown + Offline = Collectors) and by sync (InSync + Pending
-// + Failed + Drifted + Unassigned = Collectors); and the latest LastSeenAt
-// among them, nil when it has none.
+// + RolledBack + Failed + Drifted + Unassigned = Collectors); and the
+// latest LastSeenAt among them, nil when it has none.
 type Summary struct {
 	Collectors int
 	Online     int
@@ -585,6 +598,7 @@ type Summary struct {
 	Offline    int
 	InSync     int
 	Pending    int
+	RolledBack int
 	Failed     int
 	Drifted    int
 	Unassigned int

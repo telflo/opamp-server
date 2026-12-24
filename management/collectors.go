@@ -600,6 +600,7 @@ var resolutionFrom = map[collectors.From]string{
 var syncName = map[collectors.Sync]string{
 	collectors.InSync:     "inSync",
 	collectors.Pending:    "pending",
+	collectors.RolledBack: "rolledBack",
 	collectors.Failed:     "failed",
 	collectors.Drifted:    "drifted",
 	collectors.Unassigned: "unassigned",

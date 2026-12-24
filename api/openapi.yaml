@@ -3200,12 +3200,12 @@ components:
       description: |
         A fleet's collectors counted: by liveness (online last seen under 60
         seconds ago, warning under 120, unknown under 300, offline from then
-        on) and by sync (inSync, pending, failed, drifted, unassigned: as a
+        on) and by sync (inSync, pending, rolledBack, failed, drifted, unassigned: as a
         collector's `sync`), each set adding up to `collectors`; the latest
         time any of them was seen; and the fleet's rotate tokens' state. All
         at this server's clock, at the time of the read.
       additionalProperties: false
-      required: [collectors, online, warning, unknown, offline, inSync, pending, failed, drifted, unassigned, lastSeenAt, rotateToken]
+      required: [collectors, online, warning, unknown, offline, inSync, pending, rolledBack, failed, drifted, unassigned, lastSeenAt, rotateToken]
       properties:
         collectors:
           type: integer
@@ -3226,6 +3226,9 @@ components:
           type: integer
           minimum: 0
         pending:
+          type: integer
+          minimum: 0
+        rolledBack:
           type: integer
           minimum: 0
         failed:
@@ -3645,7 +3648,9 @@ components:
         was last seen (online under 60 seconds, warning under 120, unknown
         under 300, offline from then on); sync `unassigned` with nothing
         resolved, `pending` until what resolves is served and reported on,
-        then `inSync`, `failed` or `drifted` (applied on another hash).
+        then `rolledBack` when its latest config history row is a rollback,
+        `failed` when that row failed or the collector reports failing, else
+        `inSync` or `drifted` (applied on another hash).
       additionalProperties: false
       required: [id, instanceUid, name, fleetId, groupId, pin, pinnedVariableGroupId, resolution, served, effective, reported,
         enrollmentTokenId, lastSeenAt, liveness, sync, createdAt, updatedAt]
@@ -3749,7 +3754,7 @@ components:
           enum: [online, warning, unknown, offline]
         sync:
           type: string
-          enum: [inSync, pending, failed, drifted, unassigned]
+          enum: [inSync, pending, rolledBack, failed, drifted, unassigned]
         createdAt:
           type: string
           format: date-time

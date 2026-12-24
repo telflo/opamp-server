@@ -499,6 +499,7 @@ github.com/telflo/opamp-server/store/collectors TestEnrollCountsTheCapAndADelete
 github.com/telflo/opamp-server/store/collectors TestEnrollNamesTheGroupAndFallsBackToAPetname
 github.com/telflo/opamp-server/store/collectors TestEnrollRefusesAForeignGroupAnotherFleetsCollectorAndForeignIDs
 github.com/telflo/opamp-server/store/collectors TestEnrollStoresTheCollectorInTheDefaultGroupWithItsName
+github.com/telflo/opamp-server/store/collectors TestGoAndSQLSyncAgree
 github.com/telflo/opamp-server/store/collectors TestHistoryTimesKeepMicroseconds
 github.com/telflo/opamp-server/store/collectors TestListAfterACursorForAFleetNotHeldIsEmptyOnBothStores
 github.com/telflo/opamp-server/store/collectors TestListSortsPagesSearchesAndFilters
@@ -536,6 +537,7 @@ github.com/telflo/opamp-server/store/collectors TestSyncAnOverrideResetReadsPend
 github.com/telflo/opamp-server/store/collectors TestSyncAnOverrideSetReadsPendingOnlyForItsVariableGroupsCollectors
 github.com/telflo/opamp-server/store/collectors TestSyncAnUnusedValueChangedStaysInSync
 github.com/telflo/opamp-server/store/collectors TestSyncComesFromHashesInItsOrder
+github.com/telflo/opamp-server/store/collectors TestSyncOfReadsTheLatestHistoryRow
 github.com/telflo/opamp-server/store/collectors TestSyncThreeLevelsAPinsOverrideHidesTheOrganizationsChange
 github.com/telflo/opamp-server/store/collectors TestTheMarkerIsWrittenOnlyWhenItDiffers
 github.com/telflo/opamp-server/store/collectors TestTheRollbackTargetIsTheNewestServedSuccessBeforeWithARecipe

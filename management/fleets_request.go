@@ -394,6 +394,7 @@ type summaryReply struct {
 	Offline    int `json:"offline"`
 	InSync     int `json:"inSync"`
 	Pending    int `json:"pending"`
+	RolledBack int `json:"rolledBack"`
 	Failed     int `json:"failed"`
 	Drifted    int `json:"drifted"`
 	Unassigned int `json:"unassigned"`
@@ -416,7 +417,7 @@ type rotateTokenReply struct {
 func fleetDetailJSON(f fleets.Fleet, m collectors.Summary, states map[uuid.UUID]enrollmenttokens.RotateState) fleetDetailReply {
 	reply := fleetDetailReply{fleetReply: fleetJSON(f), Summary: summaryReply{
 		Collectors: m.Collectors, Online: m.Online, Warning: m.Warning, Unknown: m.Unknown, Offline: m.Offline,
-		InSync: m.InSync, Pending: m.Pending, Failed: m.Failed, Drifted: m.Drifted, Unassigned: m.Unassigned,
+		InSync: m.InSync, Pending: m.Pending, RolledBack: m.RolledBack, Failed: m.Failed, Drifted: m.Drifted, Unassigned: m.Unassigned,
 		LastSeenAt: formatOptionalTime(m.LastSeenAt),
 	}}
 	if state, found := states[f.ID]; found {

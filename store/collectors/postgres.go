@@ -144,6 +144,19 @@ func selectList(alias string, lean bool) string {
 	return strings.Join(parts, ", ")
 }
 
+// latestStatus is the status of the newest config_hist row of the collector
+// the alias names: one seek of the primary key, backwards, null without
+// rows. Only List and Get read it (for the sync); the poll reads the row
+// itself, so selectList doesn't carry it.
+func latestStatus(alias string) string {
+	return strings.ReplaceAll(`(
+		select x.status
+		  from opamp_server.config_hist x
+		 where x.organization_id = A.organization_id and x.collector_instance_id = A.id
+		 order by x.version desc
+		 limit 1)`, "A.", alias+".")
+}
+
 // resolutionJoins joins what resolves for the collector the alias names:
 // its pinned published version, else its group's assigned published
 // version. The group is joined for every collector, since its variable
@@ -507,6 +520,9 @@ func (s *Postgres) Poll(ctx context.Context, p PollRequest) (r PollResult, err e
 			return PollResult{}, err
 		}
 		r.Found, r.Collector, r.Resolution, r.Latest = true, c, resolution.result(), latest.result()
+		if r.Latest != nil {
+			r.Collector.HistoryStatus = &r.Latest.Status
+		}
 		return r, nil
 	})
 	switch {
@@ -1013,7 +1029,7 @@ func (s *Postgres) List(ctx context.Context, organizationID, fleetID uuid.UUID, 
 	order := fmt.Sprintf(` order by %[1]s %[2]s, c.id %[2]s`, key, direction)
 	query += order + ` limit $3
 		), ` + pageWanted.combos + `
-		select ` + selectList("c", false) + `,` + resolutionColumns("c") + `,` + pageWanted.stamp + `
+		select ` + selectList("c", false) + `,` + resolutionColumns("c") + `,` + pageWanted.stamp + `,` + latestStatus("c") + `
 		  from page c` + resolutionJoins("c") + pageWanted.join + `
 		` + order
 
@@ -1080,7 +1096,7 @@ type rowsQueryer interface {
 // wanted stamp (oneWanted).
 var getStatement = `
 	with ` + oneWanted.combos + `
-	select ` + selectList("c", false) + `,` + resolutionColumns("c") + `,` + oneWanted.stamp + `
+	select ` + selectList("c", false) + `,` + resolutionColumns("c") + `,` + oneWanted.stamp + `,` + latestStatus("c") + `
 	  from opamp_server.collector_instances c` + resolutionJoins("c") + oneWanted.join + `
 	 where c.organization_id = $1 and c.fleet_id = $2 and c.id = $3`
 
@@ -1677,7 +1693,8 @@ func (s *Postgres) Delete(ctx context.Context, organizationID, fleetID, id uuid.
 // summariesStatement counts each fleet's collectors in one grouped query,
 // classifying each by LivenessAt's edges and SyncOf's steps, in their
 // order (the served published version against the resolved one, and the
-// served-variables marker against the wanted stamp, fleetsWanted), and
+// served-variables marker against the wanted stamp, fleetsWanted, then the
+// collector's latest history row, one seek of the primary key), and
 // takes their latest last_seen_at (no index holds last_seen_at, so
 // heartbeats stay HOT updates; the fleet's rows are read for the counts
 // anyway). Its rows come in the fleets' id order, which
@@ -1698,11 +1715,13 @@ var summariesStatement = `
 	                or coalesce(c.served_variables_stamp, 0) <` + fleetsWanted.stamp + `
 	                or c.served_at is null or c.effective_at is null
 	                or c.effective_at < c.served_at then 'pending'
-	              when c.effective_status = 'failed' then 'failed'
+	              when h.history_status = 'rolled_back' then 'rolled_back'
+	              when h.history_status = 'failed' or c.effective_status = 'failed' then 'failed'
 	              when c.effective_status = 'applied' and c.effective_sha256 = c.served_sha256 then 'in_sync'
 	              when c.effective_status = 'applied' then 'drifted'
 	              else 'pending' end as sync
 	    from opamp_server.collector_instances c` + resolutionJoins("c") + fleetsWanted.join + `
+	    left join lateral (select ` + latestStatus("c") + ` as history_status) h on true
 	   where c.organization_id = $1 and c.fleet_id = any ($2)
 	)
 	select f.id,
@@ -1713,6 +1732,7 @@ var summariesStatement = `
 	       count(*) filter (where k.liveness = 'offline'),
 	       count(*) filter (where k.sync = 'in_sync'),
 	       count(*) filter (where k.sync = 'pending'),
+	       count(*) filter (where k.sync = 'rolled_back'),
 	       count(*) filter (where k.sync = 'failed'),
 	       count(*) filter (where k.sync = 'drifted'),
 	       count(*) filter (where k.sync = 'unassigned'),
@@ -1750,7 +1770,7 @@ func (s *Postgres) SummariesForFleets(ctx context.Context, organizationID uuid.U
 		var f fleetSummary
 		var lastSeen *time.Time
 		if err := row.Scan(&f.id, &f.m.Collectors, &f.m.Online, &f.m.Warning, &f.m.Unknown, &f.m.Offline,
-			&f.m.InSync, &f.m.Pending, &f.m.Failed, &f.m.Drifted, &f.m.Unassigned, &lastSeen); err != nil {
+			&f.m.InSync, &f.m.Pending, &f.m.RolledBack, &f.m.Failed, &f.m.Drifted, &f.m.Unassigned, &lastSeen); err != nil {
 			return f, err
 		}
 		if lastSeen != nil {
@@ -1834,14 +1854,19 @@ func scanRow(row pgx.CollectableRow) (Collector, error) {
 	return scanCollector(row)
 }
 
-// scanListed reads one row of rowColumns, the resolution's columns and the
-// wanted stamp.
+// scanListed reads one row of rowColumns, the resolution's columns, the
+// wanted stamp and the latest history row's status.
 func scanListed(row pgx.CollectableRow) (Listed, error) {
 	resolution := resolutionScan{}
 	var wanted int64
-	c, err := scanCollector(row, append(resolution.dest(), &wanted)...)
+	var history *string
+	c, err := scanCollector(row, append(resolution.dest(), &wanted, &history)...)
 	if err != nil {
 		return Listed{}, err
+	}
+	if history != nil {
+		h := HistoryStatus(*history)
+		c.HistoryStatus = &h
 	}
 	l := Listed{Collector: c, Resolution: resolution.result()}
 	if l.Resolution.From != FromNone {
