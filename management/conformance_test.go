@@ -675,7 +675,7 @@ func TestEveryRegisteredRouteIsDocumentedAndEveryOperationRegistered(t *testing.
 	}
 	// The walk sees the real routes: the four organization routes, the five
 	// publication routes and a configuration's usage, the sixteen fleet,
-	// group and token routes, the six collector routes and the two limits
+	// group and token routes, the seven collector routes and the two limits
 	// routes, the eleven variables routes, the five API key routes, /health
 	// and /ready, beside the two catch-alls and the two diagnostic routes the
 	// file leaves out by name.
@@ -690,9 +690,9 @@ func TestEveryRegisteredRouteIsDocumentedAndEveryOperationRegistered(t *testing.
 			t.Errorf("the diagnostic route %s isn't registered", pattern)
 		}
 	}
-	if len(routes) != 52 {
+	if len(routes) != 53 {
 		t.Errorf("the server registers %v, want the four organization routes, the six publication routes, "+
-			"the sixteen fleet routes, the six collector routes, the two limits routes, the eleven variables routes, "+
+			"the sixteen fleet routes, the seven collector routes, the two limits routes, the eleven variables routes, "+
 			"the five API key routes, /health and /ready", routes)
 	}
 }

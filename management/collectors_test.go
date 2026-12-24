@@ -25,7 +25,7 @@ type collectorRoute struct {
 	body         func(collectorID string) body
 }
 
-// collectorRoutes are the six routes that name a fleet (the limits and
+// collectorRoutes are the seven routes that name a fleet (the limits and
 // usage routes name none: their own tests cover them).
 func collectorRoutes() []collectorRoute {
 	none := func(string) body { return nil }
@@ -38,13 +38,14 @@ func collectorRoutes() []collectorRoute {
 			func(string) body { return body{"name": "intruder", "pin": nil} }},
 		{"delete collector", http.MethodDelete, collectorTarget, none},
 		{"list collector errors", http.MethodGet, collectorErrorsTarget, none},
+		{"retry collector", http.MethodPost, collectorRetryTarget, none},
 	}
 }
 
 // namesCollector reports whether the route names a collector in its path.
 func namesCollector(route string) bool {
 	switch route {
-	case "get collector", "patch collector", "delete collector", "list collector errors":
+	case "get collector", "patch collector", "delete collector", "list collector errors", "retry collector":
 		return true
 	}
 	return false
@@ -709,3 +710,53 @@ func assertPublishedVersionsInUseAreKept(t *testing.T, s *Server, snapshot func(
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// seedHistoryRow records the collector's history row after+1 of the
+// published version's configuration with the status, through the
+// collectors' store as a poll's report does.
+func seedHistoryRow(t *testing.T, s *Server, c collectors.Collector, after int, yaml string, status collectors.HistoryStatus) {
+	t.Helper()
+	at := s.clock()
+	written, err := s.collectors.Report(context.Background(), collectors.Report{
+		OrganizationID: c.OrganizationID, FleetID: c.FleetID, CollectorID: c.ID,
+		History: &collectors.HistoryWrite{At: at, Insert: &collectors.HistoryInsert{After: after, SHA256: sha256Hex(yaml),
+			Status: status, PushedAt: &at, Recipe: collectors.Recipe{PublicationID: uuid.MustParse(publicationA)}}},
+	})
+	if err != nil || !written {
+		t.Fatalf("recording history row %d: %v, %v", after+1, written, err)
+	}
+}
+
+// A retry of a collector whose latest configuration was rolled back or
+// failed answers 201 with the new version, offered and never pushed (the
+// poll pushes it); an offered latest, no history, a collector of another
+// fleet and an unknown one answer as the store says.
+func TestRetryACollector(t *testing.T) {
+	s, clock, _ := fleetServer(t)
+	createFleet(t, s, orgA, fleetA, "edge-prod", "server")
+	expectStatus(t, "publishing", publish(s, orgA, publicationA, validBody(sampleYAML)), http.StatusCreated)
+	c := enrollCollector(t, s, orgA, fleetA, "edge-01")
+	target := collectorRetryTarget(orgA, fleetA, c.ID.String())
+	notRetryable := func(label string) {
+		t.Helper()
+		expectError(t, label, call(s, http.MethodPost, target, nil, ""), http.StatusConflict, codeCollectorNotRetryable, messageCollectorNotRetryable)
+	}
+
+	notRetryable("no history")
+	seedHistoryRow(t, s, c, 0, sampleYAML, collectors.HistoryServedSuccess)
+	notRetryable("served_success")
+	clock.Advance(time.Second)
+	seedHistoryRow(t, s, c, 1, sampleYAML, collectors.HistoryRolledBack)
+	got := call(s, http.MethodPost, target, nil, "")
+	expectStatus(t, "a retry of rolled_back", got, http.StatusCreated)
+	if got.Body.String() != `{"version":3}` {
+		t.Fatalf("the retry's reply = %s; want {\"version\":3}", got.Body.String())
+	}
+	notRetryable("offered")
+
+	expectError(t, "an unknown collector", call(s, http.MethodPost, collectorRetryTarget(orgA, fleetA, unknownID), nil, ""),
+		http.StatusNotFound, codeCollectorNotFound, messageCollectorNotFound)
+	createFleet(t, s, orgA, fleetA2, "edge-dev", "server")
+	expectError(t, "another fleet's collector", call(s, http.MethodPost, collectorRetryTarget(orgA, fleetA2, c.ID.String()), nil, ""),
+		http.StatusNotFound, codeCollectorNotFound, messageCollectorNotFound)
+}

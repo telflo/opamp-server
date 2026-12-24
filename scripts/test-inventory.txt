@@ -223,6 +223,7 @@ github.com/telflo/opamp-server/management TestAPanicAnswers500WithoutDetail
 github.com/telflo/opamp-server/management TestAPinAndABulkPinNamingAnUndefinedVariableAnswer422
 github.com/telflo/opamp-server/management TestAPublicationPostWhoseOrganizationIsDeletedMeanwhileIsOrganizationNotFound
 github.com/telflo/opamp-server/management TestAPublishedVersionInUseIsNotDeletedAndItsUsageSaysWhy
+github.com/telflo/opamp-server/management TestARetryRacingANewVersionIsNotRetryable
 github.com/telflo/opamp-server/management TestARunawayCollectorDoesNotSpendItsOrganizationsRate
 github.com/telflo/opamp-server/management TestASecondDeleteOfARunningGroupDeleteWaitsBehindIt
 github.com/telflo/opamp-server/management TestASecondDeleteOfOneRunningAnswers503WithoutWaiting
@@ -292,6 +293,7 @@ github.com/telflo/opamp-server/management TestPublishedAtIsKeptComparedAndAnswer
 github.com/telflo/opamp-server/management TestPublishedAtIsKeptInTheYears0001To9999OverBothStores
 github.com/telflo/opamp-server/management TestReceivedAtIsTheInjectedClocksTime
 github.com/telflo/opamp-server/management TestRepliesCarryingABearerAreNeverCached
+github.com/telflo/opamp-server/management TestRetryACollector
 github.com/telflo/opamp-server/management TestRevealAndRevoke
 github.com/telflo/opamp-server/management TestRotateAnswersTheNewBearerAndAudits
 github.com/telflo/opamp-server/management TestRotationAcceptsTheCurrentAndEveryPreviousSecret

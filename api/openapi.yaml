@@ -1605,6 +1605,54 @@ paths:
           $ref: "#/components/responses/CollectorNotFound"
         "500":
           $ref: "#/components/responses/InternalError"
+  /api/v1/organizations/{organizationId}/fleets/{fleetId}/collectors/{collectorId}/retry:
+    parameters:
+      - $ref: "#/components/parameters/organizationId"
+      - $ref: "#/components/parameters/fleetId"
+      - $ref: "#/components/parameters/collectorId"
+    post:
+      operationId: retryCollectorInstance
+      tags: [collectors]
+      summary: Retry a collector's rolled-back or failed configuration.
+      description: |
+        No body (one sent is ignored). When the collector's latest
+        configuration was rolled back or failed, offers it again as the next
+        version of its history; the collector's next poll pushes it. The
+        answer is that version.
+      responses:
+        "201":
+          description: The configuration is offered again, as this version.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [version]
+                properties:
+                  version:
+                    type: integer
+                    minimum: 1
+                    description: The new history version.
+              example:
+                version: 3
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/CollectorNotFound"
+        "409":
+          description: The collector's latest configuration is neither rolled back nor failed, or it has none (`collector_not_retryable`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error:
+                  code: collector_not_retryable
+                  message: The collector's latest configuration is neither rolled back nor failed.
+        "500":
+          $ref: "#/components/responses/InternalError"
   /api/v1/organizations/{organizationId}/fleets/{fleetId}/collectors/{collectorId}/errors:
     parameters:
       - $ref: "#/components/parameters/organizationId"
@@ -4357,6 +4405,7 @@ components:
                 - publication_not_found
                 - collector_not_found
                 - collector_name_taken
+                - collector_not_retryable
                 - publication_in_use
                 - delete_in_progress
                 - variable_not_found

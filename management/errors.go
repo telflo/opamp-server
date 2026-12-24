@@ -39,6 +39,7 @@ const (
 	codePublicationNotFound          errorCode = "publication_not_found"
 	codeCollectorNotFound            errorCode = "collector_not_found"
 	codeCollectorNameTaken           errorCode = "collector_name_taken"
+	codeCollectorNotRetryable        errorCode = "collector_not_retryable"
 	codePublicationInUse             errorCode = "publication_in_use"
 
 	// codeDeleteInProgress is an organization's or a fleet's delete this

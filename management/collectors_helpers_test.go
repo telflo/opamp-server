@@ -29,6 +29,10 @@ func collectorErrorsTarget(organizationID, fleetID, collectorID string) string {
 	return collectorTarget(organizationID, fleetID, collectorID) + "/errors"
 }
 
+func collectorRetryTarget(organizationID, fleetID, collectorID string) string {
+	return collectorTarget(organizationID, fleetID, collectorID) + "/retry"
+}
+
 func limitsTarget(organizationID string) string {
 	return organizationTarget(organizationID) + "/limits"
 }
