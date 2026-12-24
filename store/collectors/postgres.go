@@ -986,49 +986,69 @@ func (s *Postgres) Cleanup(ctx context.Context, cutoff time.Time) (result Cleanu
 		}
 	}
 	// Each collector's history rows past its newest HistoryKept, but its
-	// newest served_success (the rollback target survives). The window runs
-	// in the primary key's order, so a batch reads the index from the
-	// cursor (the last collector the previous batch deleted from; its
-	// deleted rows are gone, so it is read again for any left) until it has
-	// found a batch of doomed rows: one pass over the history per run, not
-	// one per batch, and a run with nothing to trim reads the key index
-	// once.
-	var cursorOrg, cursorCollector uuid.UUID
-	for {
-		var lastOrg, lastCollector *uuid.UUID
+	// newest served_success (the rollback target survives). First the
+	// candidates, once per run: the collectors with more than HistoryKept
+	// rows, counted from the primary key's columns alone (the planner may
+	// answer from the index only, or from one sequential pass of the table;
+	// either way one read per run, never per batch; healthy collectors sit
+	// at exactly HistoryKept, so a run with nothing to trim returns no one
+	// and does no more). Then, a
+	// chunk of candidates at a time, one batch per transaction: the chunk's
+	// rows are read by key, per collector, and at most CleanupBatchSize of
+	// the doomed ones deleted; a full batch repeats the chunk (its deleted
+	// rows are gone), a short one moves on, so the loop ends.
+	var candidateOrgs, candidateCollectors []uuid.UUID
+	held, _, err := locked(func(tx pgx.Tx) (int64, error) {
+		rows, err := tx.Query(ctx, `
+			select organization_id, collector_instance_id
+			  from opamp_server.config_hist
+			 group by organization_id, collector_instance_id
+			having count(*) > $1
+			 order by organization_id, collector_instance_id`, HistoryKept)
+		if err != nil {
+			return 0, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var org, collector uuid.UUID
+			if err := rows.Scan(&org, &collector); err != nil {
+				return 0, err
+			}
+			candidateOrgs, candidateCollectors = append(candidateOrgs, org), append(candidateCollectors, collector)
+		}
+		return 0, rows.Err()
+	})
+	if err != nil {
+		return result, err
+	}
+	if !held {
+		return result, nil
+	}
+	const candidateChunk = 100
+	for from := 0; from < len(candidateOrgs); {
+		to := min(from+candidateChunk, len(candidateOrgs))
 		held, deleted, err := locked(func(tx pgx.Tx) (int64, error) {
-			var n int64
-			err := tx.QueryRow(ctx, `
+			tag, err := tx.Exec(ctx, `
 				with doomed as (
 				  select organization_id, collector_instance_id, version
-				    from (select organization_id, collector_instance_id, version,
+				    from (select h.organization_id, h.collector_instance_id, h.version,
 				                 count(*) over p - row_number() over p as newer,
-				                 max(version) filter (where status = 'served_success') over p as success
-				            from opamp_server.config_hist
-				           where (organization_id, collector_instance_id) >= ($1, $2)
-				          window p as (partition by organization_id, collector_instance_id
-				                       order by version
+				                 max(h.version) filter (where h.status = 'served_success') over p as success
+				            from unnest($1::uuid[], $2::uuid[]) as c (organization_id, collector_instance_id)
+				            join opamp_server.config_hist h using (organization_id, collector_instance_id)
+				          window p as (partition by h.organization_id, h.collector_instance_id
+				                       order by h.version
 				                       rows between unbounded preceding and unbounded following)) ranked
 				   where newer >= $3 and version is distinct from success
-				   order by organization_id, collector_instance_id, version
 				   limit $4
-				), deleted as (
-				  delete from opamp_server.config_hist h
-				   using doomed d
-				   where h.organization_id = d.organization_id
-				     and h.collector_instance_id = d.collector_instance_id
-				     and h.version = d.version
-				  returning h.organization_id, h.collector_instance_id
-				), last as (
-				  select organization_id, collector_instance_id
-				    from deleted
-				   order by organization_id desc, collector_instance_id desc
-				   limit 1
 				)
-				select (select count(*) from deleted),
-				       (select organization_id from last), (select collector_instance_id from last)`,
-				cursorOrg, cursorCollector, HistoryKept, CleanupBatchSize).Scan(&n, &lastOrg, &lastCollector)
-			return n, err
+				delete from opamp_server.config_hist h
+				 using doomed d
+				 where h.organization_id = d.organization_id
+				   and h.collector_instance_id = d.collector_instance_id
+				   and h.version = d.version`,
+				candidateOrgs[from:to], candidateCollectors[from:to], HistoryKept, CleanupBatchSize)
+			return tag.RowsAffected(), err
 		})
 		if err != nil {
 			return result, err
@@ -1037,13 +1057,9 @@ func (s *Postgres) Cleanup(ctx context.Context, cutoff time.Time) (result Cleanu
 			return result, nil
 		}
 		result.Deleted += int(deleted)
-		// A short batch means the index was read to its end; a full one has
-		// a last collector, and the cursor moves to it (never back), so the
-		// loop ends.
-		if deleted < CleanupBatchSize || lastOrg == nil {
-			break
+		if deleted < CleanupBatchSize {
+			from = to
 		}
-		cursorOrg, cursorCollector = *lastOrg, *lastCollector
 	}
 	// The recipes no history row of their organization points to: one
 	// set-based anti-join for the whole run (config_hist has no index on the
