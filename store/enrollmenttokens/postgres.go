@@ -609,7 +609,7 @@ func (s *Postgres) Lookup(ctx context.Context, id uuid.UUID) (a Authenticated, e
 	ctx, end := telemetry.StartDBSpan(ctx, "enrollment_tokens.lookup")
 	defer func() { end(answerOrFailure(err)) }()
 	rows, err := s.pool.Query(ctx, `
-		select `+prefixed+`, f.type, f.status
+		select `+prefixed+`, f.type, f.status, f.config_rollback
 		  from opamp_server.enrollment_tokens t
 		  join opamp_server.fleets f
 		    on f.organization_id = t.organization_id and f.id = t.fleet_id
@@ -620,7 +620,7 @@ func (s *Postgres) Lookup(ctx context.Context, id uuid.UUID) (a Authenticated, e
 	}
 	a, err = pgx.CollectExactlyOneRow(rows, func(row pgx.CollectableRow) (Authenticated, error) {
 		var a Authenticated
-		token, err := scanTokenThen(row, &a.FleetType, &a.FleetStatus)
+		token, err := scanTokenThen(row, &a.FleetType, &a.FleetStatus, &a.FleetConfigRollback)
 		a.Token = token
 		return a, err
 	})

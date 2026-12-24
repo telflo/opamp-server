@@ -301,7 +301,7 @@ func principal(c fleets.Creation, kind enrollmenttokens.Kind) middleware.Princip
 		token = c.DefaultTokenID
 	}
 	return middleware.Principal{OrganizationID: c.Fleet.OrganizationID, FleetID: c.Fleet.ID, FleetType: c.Fleet.Type,
-		TokenID: token, TokenKind: kind, ClientIP: clientIP}
+		FleetConfigRollback: c.Fleet.ConfigRollback, TokenID: token, TokenKind: kind, ClientIP: clientIP}
 }
 
 func rotate(c fleets.Creation) middleware.Principal { return principal(c, enrollmenttokens.KindRotate) }
@@ -529,6 +529,19 @@ func withGroup(id uuid.UUID) msgOption {
 		}
 		m.AgentDescription.NonIdentifyingAttributes = append(m.AgentDescription.NonIdentifyingAttributes,
 			kvs(map[string]string{attributeGroupID: id.String()})...)
+	}
+}
+
+// withRollbackDeclared makes the description declare
+// telflo.automatic_config_rollback=true, keeping its other attributes (the
+// supervisor's own rollback is on).
+func withRollbackDeclared() msgOption {
+	return func(m *protobufs.AgentToServer) {
+		if m.AgentDescription == nil {
+			m.AgentDescription = &protobufs.AgentDescription{}
+		}
+		m.AgentDescription.NonIdentifyingAttributes = append(m.AgentDescription.NonIdentifyingAttributes,
+			kvs(map[string]string{attributeRollback: "true"})...)
 	}
 }
 

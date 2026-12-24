@@ -11,6 +11,7 @@ import (
 
 	"github.com/telflo/opamp-server/store/collectors"
 	"github.com/telflo/opamp-server/store/enrollmenttokens"
+	"github.com/telflo/opamp-server/store/fleets"
 	"github.com/telflo/opamp-server/store/orgvariables"
 	"github.com/telflo/opamp-server/tokens"
 )
@@ -292,8 +293,9 @@ func (h *AgentHandler) serveUnassigned(ctx context.Context, q *poll, c collector
 // description names the group it asks for, and enrolling it into the
 // Default group without one would make a refusal of a foreign group last
 // only until the supervisor sent a message without its description. A
-// description naming no group is refused (errNoGroup); a collector already
-// enrolled is never checked again.
+// description naming no group is refused (errNoGroup), and one whose
+// rollback declaration doesn't match the fleet's mode (errRollbackMismatch);
+// a collector already enrolled is never checked again.
 func (h *AgentHandler) collector(ctx context.Context, q *poll) (collectors.PollResult, error) {
 	request := collectors.PollRequest{
 		OrganizationID: q.p.OrganizationID, FleetID: q.p.FleetID, InstanceUID: q.uid,
@@ -310,6 +312,11 @@ func (h *AgentHandler) collector(ctx context.Context, q *poll) (collectors.PollR
 		group, err := reportedGroup(q.msg)
 		if err != nil {
 			return collectors.PollResult{}, err
+		}
+		// A collector declares its own rollback only in a supervisor_rollback
+		// fleet (the 10 s token cache is harmless: that mode never changes).
+		if rollbackDeclared(q.msg) != (q.p.FleetConfigRollback == fleets.SupervisorRollback) {
+			return collectors.PollResult{}, errRollbackMismatch
 		}
 		if _, err := h.collectors.Enroll(ctx, collectors.Enrollment{
 			OrganizationID: q.p.OrganizationID, FleetID: q.p.FleetID, InstanceUID: q.uid,

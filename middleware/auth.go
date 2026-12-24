@@ -242,13 +242,14 @@ func (a *Authenticator) authenticate(r *http.Request) (Principal, *refusal) {
 		return refuse(http.StatusForbidden, outcomeFleetType)
 	}
 	return Principal{
-		OrganizationID: row.OrganizationID,
-		FleetID:        row.FleetID,
-		FleetType:      row.FleetType,
-		TokenID:        row.ID,
-		TokenKind:      row.Kind,
-		DoRefresh:      row.DoRefresh,
-		ClientIP:       ClientIP(r),
+		OrganizationID:      row.OrganizationID,
+		FleetID:             row.FleetID,
+		FleetType:           row.FleetType,
+		FleetConfigRollback: row.FleetConfigRollback,
+		TokenID:             row.ID,
+		TokenKind:           row.Kind,
+		DoRefresh:           row.DoRefresh,
+		ClientIP:            ClientIP(r),
 	}, nil
 }
 

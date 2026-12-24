@@ -112,6 +112,8 @@ type Authenticated struct {
 	Token
 	FleetType   fleets.Type
 	FleetStatus fleets.Status
+	// FleetConfigRollback is the fleet's rollback mode.
+	FleetConfigRollback fleets.RollbackMode
 }
 
 // EventKind is what an event records.

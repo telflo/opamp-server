@@ -180,13 +180,16 @@ const (
 	outcomeFleetMismatch       = "collector_fleet_mismatch"
 	outcomeForeignGroup        = "foreign_group"
 	outcomeNoGroup             = "no_group"
-	outcomeCollectorLimit      = "collector_limit_reached"
-	outcomeConfigurationGone   = "configuration_gone"
-	outcomeHashMismatch        = "configuration_hash_mismatch"
-	outcomeCollectorVanished   = "collector_vanished"
-	outcomeKeysUnavailable     = "keys_unavailable"
-	outcomeStoreFailed         = "store_failed"
-	outcomeEncodeFailed        = "encode_failed"
+	// outcomeRollbackMismatch: a new collector's declaration of its own
+	// rollback doesn't match its fleet's mode.
+	outcomeRollbackMismatch  = "rollback_mode_mismatch"
+	outcomeCollectorLimit    = "collector_limit_reached"
+	outcomeConfigurationGone = "configuration_gone"
+	outcomeHashMismatch      = "configuration_hash_mismatch"
+	outcomeCollectorVanished = "collector_vanished"
+	outcomeKeysUnavailable   = "keys_unavailable"
+	outcomeStoreFailed       = "store_failed"
+	outcomeEncodeFailed      = "encode_failed"
 )
 
 // The poll's own refusals.
@@ -200,6 +203,10 @@ var (
 	// (telflo.collector_group_id absent or blank): refused, never enrolled
 	// into the Default group.
 	errNoGroup = errors.New("handlers: the collector names no group")
+	// errRollbackMismatch: a new collector declares its own automatic
+	// rollback in a fleet that isn't supervisor_rollback, or doesn't in one
+	// that is.
+	errRollbackMismatch = errors.New("handlers: the collector's rollback declaration doesn't match its fleet's mode")
 	// errConfigurationGone: what Poll resolved was deleted before its YAML
 	// was read (or before the served write); the next poll resolves again.
 	errConfigurationGone = errors.New("handlers: the resolved configuration is gone")
@@ -325,6 +332,8 @@ func (h *AgentHandler) fail(w http.ResponseWriter, r *http.Request, err error) {
 		h.refuse(w, r, http.StatusForbidden, outcomeForeignGroup, nil)
 	case errors.Is(err, errNoGroup):
 		h.refuse(w, r, http.StatusForbidden, outcomeNoGroup, nil)
+	case errors.Is(err, errRollbackMismatch):
+		h.refuse(w, r, http.StatusForbidden, outcomeRollbackMismatch, nil)
 	case errors.Is(err, collectors.ErrCapReached):
 		h.refuse(w, r, http.StatusForbidden, outcomeCollectorLimit, nil)
 	case errors.Is(err, errConfigurationGone):

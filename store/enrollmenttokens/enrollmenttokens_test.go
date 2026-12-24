@@ -526,6 +526,19 @@ func TestLookupFindsATokenByItsIDWithItsFleetsTypeAndStatus(t *testing.T) {
 	})
 }
 
+// Lookup carries the fleet's rollback mode (the poll's mode comes from it).
+func TestLookupCarriesTheFleetsRollbackMode(t *testing.T) {
+	Each(t, testDatabase, func(t *testing.T, s *Stores) {
+		for _, mode := range []fleets.RollbackMode{fleets.SupervisorRollback, fleets.NoRollback, fleets.TelfloRollback} {
+			c := s.CreateFleetWithMode(t, OrgA, "edge-"+string(mode), fleets.TypeServer, mode)
+			got, err := s.Tokens.Lookup(ctx, c.RotateTokenID)
+			if err != nil || got.FleetConfigRollback != mode {
+				t.Fatalf("Lookup of a %s fleet's token = %q, %v", mode, got.FleetConfigRollback, err)
+			}
+		}
+	})
+}
+
 // Every method but Lookup, called with another organization's fleet or token
 // (or a token under another fleet), answers not found and changes nothing of
 // either organization's.

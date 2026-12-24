@@ -31,6 +31,7 @@ const (
 	attributeServiceVersion = "service.version"
 	attributeHostIP         = "host.ip"
 	attributeGroupID        = "telflo.collector_group_id"
+	attributeRollback       = "telflo.automatic_config_rollback"
 )
 
 // StuckThreshold is how long a collector may report applying, or failed,
@@ -193,6 +194,22 @@ func reportedGroup(msg *protobufs.AgentToServer) (uuid.UUID, error) {
 		return uuid.Nil, errForeignGroup
 	}
 	return id, nil
+}
+
+// rollbackDeclared is whether the description declares the collector's own
+// automatic rollback: telflo.automatic_config_rollback as a string equal to
+// "true" (ignoring case and surrounding space) or a bool true.
+func rollbackDeclared(msg *protobufs.AgentToServer) bool {
+	for _, kv := range msg.GetAgentDescription().GetNonIdentifyingAttributes() {
+		if kv.GetKey() != attributeRollback {
+			continue
+		}
+		if kv.GetValue().GetBoolValue() {
+			return true
+		}
+		return strings.EqualFold(strings.TrimSpace(kv.GetValue().GetStringValue()), "true")
+	}
+	return false
 }
 
 // stringAttribute is the string value of key among attributes, trimmed, or

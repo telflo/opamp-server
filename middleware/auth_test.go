@@ -152,7 +152,7 @@ func TestAValidBearerPutsTheRowsPrincipalInTheContext(t *testing.T) {
 				t.Fatalf("%s: %d %q", label, rec.Code, rec.Body.String())
 			}
 			expected := Principal{OrganizationID: OrgA, FleetID: c.Fleet.ID, FleetType: fleets.TypeKubernetesSupervisor,
-				TokenID: want.token, TokenKind: want.kind, DoRefresh: false, ClientIP: "203.0.113.7"}
+				FleetConfigRollback: fleets.TelfloRollback, TokenID: want.token, TokenKind: want.kind, DoRefresh: false, ClientIP: "203.0.113.7"}
 			if *seen != expected {
 				t.Fatalf("%s: the Principal = %+v, want %+v", label, *seen, expected)
 			}
