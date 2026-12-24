@@ -106,6 +106,7 @@ github.com/telflo/opamp-server/handlers TestAReconcileRecordsItsMarker
 github.com/telflo/opamp-server/handlers TestARecreatedOrganizationIsNeverServedThePreviousIncarnationsValues
 github.com/telflo/opamp-server/handlers TestARenderOverOneMiBIsNotPushedAndRecordsOneErrorRow
 github.com/telflo/opamp-server/handlers TestAReplicaHasItsOwnVariablesCache
+github.com/telflo/opamp-server/handlers TestARolledBackCollectorRunningItsTargetReadsNoTarget
 github.com/telflo/opamp-server/handlers TestARotatedTokenInItsGraceIsPushedTheNewestOne
 github.com/telflo/opamp-server/handlers TestASteadyPollIsOneStoreCall
 github.com/telflo/opamp-server/handlers TestAStoreFailureAnswers503
@@ -505,6 +506,7 @@ github.com/telflo/opamp-server/store/collectors TestNoWriteUpgradesItsOrganizati
 github.com/telflo/opamp-server/store/collectors TestPollAnswersTheRevisionAndBothBindingsInOneStatement
 github.com/telflo/opamp-server/store/collectors TestPollAnswersTheRowBeforeItsHeartbeatAndCoalescesIt
 github.com/telflo/opamp-server/store/collectors TestPollReadsTheLatestHistoryRow
+github.com/telflo/opamp-server/store/collectors TestPollReadsTheRollbackTargetsHashForARolledBackLatestRow
 github.com/telflo/opamp-server/store/collectors TestPollResolvesThePinElseTheGroupsPublishedVersion
 github.com/telflo/opamp-server/store/collectors TestRecordErrorKeepsTheNewestHundredAndListErrorsPagesThem
 github.com/telflo/opamp-server/store/collectors TestRecordErrorOncePerHashWritesOneRowPerHash

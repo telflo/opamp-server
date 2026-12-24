@@ -452,3 +452,43 @@ func TestAHistoryConflictAnswersWithoutAPush(t *testing.T) {
 		t.Fatalf("the next poll: pushed %q, outcome %s; want B, %s", got, outcome, outcomePushed)
 	}
 }
+
+// A rolled-back collector already running its target reads no target: the
+// poll statement answers the target's hash (PollResult.TargetSHA256), and
+// a collector reporting it is pushed nothing (telflo-rollback-workflow.drawio
+// #13), with no RollbackTarget or YAML read. One reporting another hash is
+// pushed the target again, read and rebuilt.
+func TestARolledBackCollectorRunningItsTargetReadsNoTarget(t *testing.T) {
+	sp := &spy{}
+	x := newHarness(t, testStores(t), withSpy(sp))
+	c := x.fleet(storetest.OrgA, "edge-prod", fleets.TypeServer)
+	uid, seq := appliedThenB(x, c)
+	if got := pushed(t, x.ok(rotate(c), message(uid, seq, withoutDescription(), statusOf(rollbackB, statusFailed)))); got != rollbackA {
+		t.Fatalf("FAILED for B pushed %q; want A", got)
+	}
+	reads := sp.targetReads()
+	if reads != 1 {
+		t.Fatalf("the rollback read %d targets; want 1", reads)
+	}
+
+	_, yamls, _, _, _, _ := sp.counts()
+	for i, opts := range [][]msgOption{{statusOf(rollbackA, statusApplied)}, nil, nil} {
+		x.clock.Advance(30 * time.Second)
+		answer, outcome := x.pollOutcome(rotate(c), message(uid, seq+1+uint64(i), append(opts, withoutDescription())...))
+		if answer.GetRemoteConfig() != nil || outcome != outcomeAck {
+			t.Fatalf("poll %d running the target: pushed %v, outcome %s", i, answer.GetRemoteConfig() != nil, outcome)
+		}
+	}
+	if _, after, _, _, _, _ := sp.counts(); sp.targetReads() != reads || after != yamls {
+		t.Fatalf("running the target: %d target reads, %d YAML reads; want none", sp.targetReads()-reads, after-yamls)
+	}
+
+	x.clock.Advance(30 * time.Second)
+	answer, outcome := x.pollOutcome(rotate(c), message(uid, seq+10, withoutDescription(), statusOf(localYAML, statusApplied)))
+	if got := pushed(t, answer); got != rollbackA || outcome != outcomeTargetPushed {
+		t.Fatalf("reporting another hash: pushed %q, outcome %s; want A, %s", got, outcome, outcomeTargetPushed)
+	}
+	if sp.targetReads() != reads+1 {
+		t.Fatalf("the target's re-push read %d targets; want 1", sp.targetReads()-reads)
+	}
+}

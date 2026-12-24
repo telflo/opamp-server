@@ -57,18 +57,24 @@ func modeOf(mode fleets.RollbackMode) fleets.RollbackMode {
 	return mode
 }
 
-// needsTarget reports whether the poll must read the rollback target:
-// only in telflo_rollback (modeOf), and only when the latest row is
-// rolled_back, or is offered and the collector reports FAILED or APPLYING.
-func needsTarget(mode fleets.RollbackMode, in rollbackInput) bool {
+// needsTarget reports whether the poll must read the rollback target: only
+// when the decision may push it, in telflo_rollback (modeOf). Either the
+// latest row is rolled_back and its target, whose hash the poll statement
+// read (targetSHA256, nil for none), isn't what the collector reports
+// (telflo-rollback-workflow.drawio #13); or it is offered and the
+// collector's FAILED or APPLYING for its hash counts for it (#5, #6: the
+// decision judges whether APPLYING is stuck). A rolled_back latest whose
+// target the collector reports is given that hash alone (targetOnly).
+func needsTarget(mode fleets.RollbackMode, in rollbackInput, targetSHA256 *string) bool {
 	if modeOf(mode) != fleets.TelfloRollback || in.Latest == nil {
 		return false
 	}
 	switch in.Latest.Status {
 	case collectors.HistoryRolledBack:
-		return true
+		return targetSHA256 != nil && *targetSHA256 != in.Reported
 	case collectors.HistoryOffered:
-		return in.Status == collectors.StatusFailed || in.Status == collectors.StatusApplying
+		return (in.Status == collectors.StatusFailed || in.Status == collectors.StatusApplying) &&
+			in.Reported == in.Latest.SHA256 && counts(in.Latest, in.ReportAt)
 	}
 	return false
 }

@@ -442,6 +442,12 @@ type PollResult struct {
 	// Latest is the collector's newest config_hist row, read by the primary
 	// key in the same statement; nil for none.
 	Latest *HistoryRow
+	// TargetSHA256 is the hash of the rollback target (RollbackTarget's
+	// row: the newest served_success row before Latest whose recipe
+	// exists), read in the same statement only when Latest is
+	// rolled_back; nil otherwise, or when there is none. The poll reads the
+	// whole target only when it may push it.
+	TargetSHA256 *string
 }
 
 // YAMLResult is a configuration's bytes and the SHA-256 stored with them.

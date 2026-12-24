@@ -2,6 +2,7 @@ package collectors_test
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -152,6 +153,46 @@ func TestPollReadsTheLatestHistoryRow(t *testing.T) {
 		want = collectors.HistoryRow{Version: 5, SHA256: hashC, Status: collectors.HistoryFailed}
 		if r.Latest == nil || !reflect.DeepEqual(*r.Latest, want) {
 			t.Fatalf("the other collector's Latest = %+v; want %+v", r.Latest, want)
+		}
+	})
+}
+
+// The poll reads the rollback target's hash in the same statement, only
+// for a rolled_back latest row: the newest served_success row before it
+// whose recipe exists. Nil for any other latest status, and for a
+// rolled_back latest with no target.
+func TestPollReadsTheRollbackTargetsHashForARolledBackLatestRow(t *testing.T) {
+	Each(t, testDatabase, func(t *testing.T, s *Stores) {
+		c := s.CreateFleet(t, OrgA, "edge-prod", fleets.TypeServer)
+		insertRecipe(t, s, OrgA, PubA, hashA, `{}`)
+		rolled := enroll(t, s, c, "edge-01", Now)
+		insertHistory(t, s, rolled, 1, hashA, collectors.HistoryServedSuccess, nil)
+		insertHistory(t, s, rolled, 2, hashB, collectors.HistoryRolledBack, nil)
+		if r := pollOf(t, s, c, rolled); r.TargetSHA256 == nil || *r.TargetSHA256 != hashA {
+			t.Fatalf("a rolled_back latest: TargetSHA256 = %v; want A", r.TargetSHA256)
+		}
+		// A newer served_success row without a recipe is no target.
+		insertHistory(t, s, rolled, 3, hashC, collectors.HistoryServedSuccess, nil)
+		insertHistory(t, s, rolled, 4, hashD, collectors.HistoryRolledBack, nil)
+		if r := pollOf(t, s, c, rolled); r.TargetSHA256 == nil || *r.TargetSHA256 != hashA {
+			t.Fatalf("past a row without a recipe: TargetSHA256 = %v; want A", r.TargetSHA256)
+		}
+		for i, status := range []collectors.HistoryStatus{collectors.HistoryOffered, collectors.HistoryFailed,
+			collectors.HistoryServedSuccess, collectors.HistorySuperseded} {
+			other := enroll(t, s, c, fmt.Sprintf("edge-other-%d", i), Now)
+			insertHistory(t, s, other, 1, hashA, collectors.HistoryServedSuccess, nil)
+			insertHistory(t, s, other, 2, hashB, status, nil)
+			if r := pollOf(t, s, c, other); r.TargetSHA256 != nil {
+				t.Fatalf("a %s latest: TargetSHA256 = %s; want nil", status, *r.TargetSHA256)
+			}
+		}
+		none := enroll(t, s, c, "edge-none", Now)
+		insertHistory(t, s, none, 1, hashB, collectors.HistoryRolledBack, nil)
+		if r := pollOf(t, s, c, none); r.TargetSHA256 != nil {
+			t.Fatalf("no target: TargetSHA256 = %s; want nil", *r.TargetSHA256)
+		}
+		if r := pollOf(t, s, c, enroll(t, s, c, "edge-empty", Now)); r.TargetSHA256 != nil {
+			t.Fatalf("no rows: TargetSHA256 = %s; want nil", *r.TargetSHA256)
 		}
 	})
 }

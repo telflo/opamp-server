@@ -31,8 +31,11 @@ type rollbackState struct {
 // readRollback reads the poll's state (telflo-rollback-workflow.drawio #2,
 // supervisor-rollback-workflow.drawio #2): the reported hash (running) and
 // status, this message's else the stored ones; the latest row, which the
-// poll statement read (found.Latest); and, only when needsTarget, the
-// rollback target, rebuilt (rollbackTarget). A status this message carries
+// poll statement read (found.Latest); and the rollback target. Only when
+// needsTarget is it read and rebuilt (rollbackTarget); a rolled_back
+// latest whose target the collector already reports gets the poll
+// statement's hash alone (found.TargetSHA256), which is all the decision
+// reads of it then (#13: nothing to push), and none is read. A status this message carries
 // is recorded at q.now, compared at the history's precision as pushed_at
 // is stored, so a status from the poll that pushed a row never counts for
 // it (counts: strictly after).
@@ -51,7 +54,11 @@ func (h *AgentHandler) readRollback(ctx context.Context, q *poll, found collecto
 		in.Status, in.ReportAt = *c.EffectiveStatus, c.EffectiveAt
 	}
 	state := rollbackState{in: in}
-	if !needsTarget(q.p.FleetConfigRollback, in) {
+	if !needsTarget(q.p.FleetConfigRollback, in, found.TargetSHA256) {
+		if in.Latest != nil && in.Latest.Status == collectors.HistoryRolledBack &&
+			found.TargetSHA256 != nil && *found.TargetSHA256 == running {
+			state.in.Target = &collectors.RollbackTarget{HistoryRow: collectors.HistoryRow{SHA256: *found.TargetSHA256}}
+		}
 		return state, nil
 	}
 	target, text, err := h.rollbackTarget(ctx, q, c.ID, in.Latest)

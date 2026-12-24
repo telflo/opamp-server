@@ -445,7 +445,10 @@ func (s *Postgres) enroll(ctx context.Context, tx pgx.Tx, e Enrollment, desired 
 // variable group; the organization's row answers its counter and its
 // generation (the variables cache's key), and the collector's newest
 // config_hist row (by the primary key, backwards: one index seek), all in
-// the same one statement.
+// the same one statement. Only when that row is rolled_back, the rollback
+// target's hash too (rollbackTargetStatement's row: the CASE evaluates its
+// subquery for that row alone), so a collector running its target reads
+// nothing more.
 //
 //	$1 organization, $2 instance uid, $3 token, $4 the token's fleet,
 //	$5 now, $6 now less HeartbeatCoalesce
@@ -465,7 +468,16 @@ var pollStatement = `
 	select ` + selectList("b", false) + `,
 	       exists (select 1 from touched),` + resolutionColumns("b") + `,
 	       o.variables_revision, o.generation,
-	       h.version, h.config_hash, h.status, h.pushed_at
+	       h.version, h.config_hash, h.status, h.pushed_at,
+	       case when h.status = 'rolled_back' then (
+	         select t.config_hash
+	           from opamp_server.config_hist t
+	           join opamp_server.rendered_configs r
+	             on r.organization_id = t.organization_id and r.config_hash = t.config_hash
+	          where t.organization_id = b.organization_id and t.collector_instance_id = b.id
+	            and t.version < h.version and t.status = 'served_success'
+	          order by t.version desc
+	          limit 1) end
 	  from before b
 	  join opamp_server.organizations o on o.id = b.organization_id` + resolutionJoins("b") + `
 	  left join lateral (
@@ -490,7 +502,7 @@ func (s *Postgres) Poll(ctx context.Context, p PollRequest) (r PollResult, err e
 		var r PollResult
 		resolution, latest := resolutionScan{}, latestScan{}
 		dest := append(append([]any{&r.Touched}, resolution.dest()...), &r.VariablesRevision, &r.OrganizationGeneration)
-		c, err := scanCollector(row, append(dest, latest.dest()...)...)
+		c, err := scanCollector(row, append(append(dest, latest.dest()...), &r.TargetSHA256)...)
 		if err != nil {
 			return PollResult{}, err
 		}

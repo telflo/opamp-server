@@ -613,6 +613,7 @@ type spy struct {
 	mu                                     sync.Mutex
 	polls, yamls, reports, enrolls, errors int
 	variableReads                          int
+	rollbackTargets                        int
 	failPoll, failReport, failYAML         error
 	failVariables                          error
 	// beforeVariables, when set, runs once before the next variables read
@@ -662,6 +663,20 @@ func (s *spy) YAML(ctx context.Context, organizationID uuid.UUID, ref collectors
 		return collectors.YAMLResult{}, fail
 	}
 	return s.Store.YAML(ctx, organizationID, ref)
+}
+
+func (s *spy) RollbackTarget(ctx context.Context, organizationID, collectorID uuid.UUID, before int) (collectors.RollbackTarget, error) {
+	s.mu.Lock()
+	s.rollbackTargets++
+	s.mu.Unlock()
+	return s.Store.RollbackTarget(ctx, organizationID, collectorID, before)
+}
+
+// targetReads is how many rollback targets were read.
+func (s *spy) targetReads() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rollbackTargets
 }
 
 func (s *spy) Report(ctx context.Context, r collectors.Report) (bool, error) {

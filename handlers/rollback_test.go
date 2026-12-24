@@ -405,36 +405,54 @@ func shared(cases []sharedCase, supervisor bool) []decideCase {
 	return out
 }
 
+// needsTarget reads the target only when the decision may push it
+// (telflo-rollback-workflow.drawio #6, #13): an offered latest whose FAILED
+// or APPLYING report for its hash counts, or a rolled_back latest whose
+// target (the poll statement's hash) isn't what the collector reports.
+// Never in supervisor_rollback or no_rollback; an unset mode is
+// telflo_rollback.
 func TestNeedsTarget(t *testing.T) {
+	offered := hrow("A", collectors.HistoryOffered, at(-5))
+	rolled := hrow("A", collectors.HistoryRolledBack, at(-5))
+	hash := func(s string) *string { return &s }
 	cases := []struct {
-		name   string
-		mode   fleets.RollbackMode
-		latest *collectors.HistoryRow
-		status collectors.EffectiveStatus
-		want   bool
+		name      string
+		mode      fleets.RollbackMode
+		latest    *collectors.HistoryRow
+		status    collectors.EffectiveStatus
+		reported  string
+		reportAt  *time.Time
+		targetSHA *string
+		want      bool
 	}{
-		{"telflo, rolled_back latest", fleets.TelfloRollback, hrow("A", collectors.HistoryRolledBack, at(-5)), "", true},
-		{"telflo, offered with FAILED", fleets.TelfloRollback, hrow("A", collectors.HistoryOffered, at(-5)), collectors.StatusFailed, true},
-		{"telflo, offered with APPLYING", fleets.TelfloRollback, hrow("A", collectors.HistoryOffered, at(-5)), collectors.StatusApplying, true},
-		{"telflo, offered with APPLIED", fleets.TelfloRollback, hrow("A", collectors.HistoryOffered, at(-5)), collectors.StatusApplied, false},
-		{"telflo, offered with no status", fleets.TelfloRollback, hrow("A", collectors.HistoryOffered, at(-5)), "", false},
-		{"telflo, served_success", fleets.TelfloRollback, hrow("A", collectors.HistoryServedSuccess, at(-5)), collectors.StatusFailed, false},
-		{"telflo, failed latest", fleets.TelfloRollback, hrow("A", collectors.HistoryFailed, at(-5)), collectors.StatusFailed, false},
-		{"telflo, no rows", fleets.TelfloRollback, nil, collectors.StatusFailed, false},
+		{"telflo, rolled_back, reporting another hash", fleets.TelfloRollback, rolled, "", "C", nil, hash("B"), true},
+		{"telflo, rolled_back, reporting its target's hash", fleets.TelfloRollback, rolled, collectors.StatusApplied, "B", at(-1), hash("B"), false},
+		{"telflo, rolled_back, no target", fleets.TelfloRollback, rolled, "", "C", nil, nil, false},
+		{"telflo, offered with a counted FAILED", fleets.TelfloRollback, offered, collectors.StatusFailed, "A", at(-1), nil, true},
+		{"telflo, offered with a counted APPLYING", fleets.TelfloRollback, offered, collectors.StatusApplying, "A", at(-1), nil, true},
+		{"telflo, offered with a FAILED from before its push", fleets.TelfloRollback, offered, collectors.StatusFailed, "A", at(-6), nil, false},
+		{"telflo, offered with a FAILED at its push", fleets.TelfloRollback, offered, collectors.StatusFailed, "A", at(-5), nil, false},
+		{"telflo, offered with a FAILED for another hash", fleets.TelfloRollback, offered, collectors.StatusFailed, "C", at(-1), nil, false},
+		{"telflo, offered never pushed", fleets.TelfloRollback, hrow("A", collectors.HistoryOffered, nil), collectors.StatusFailed, "A", at(-1), nil, false},
+		{"telflo, offered with APPLIED", fleets.TelfloRollback, offered, collectors.StatusApplied, "A", at(-1), nil, false},
+		{"telflo, offered with no status", fleets.TelfloRollback, offered, "", "A", nil, nil, false},
+		{"telflo, served_success", fleets.TelfloRollback, hrow("A", collectors.HistoryServedSuccess, at(-5)), collectors.StatusFailed, "A", at(-1), nil, false},
+		{"telflo, failed latest", fleets.TelfloRollback, hrow("A", collectors.HistoryFailed, at(-5)), collectors.StatusFailed, "A", at(-1), nil, false},
+		{"telflo, no rows", fleets.TelfloRollback, nil, collectors.StatusFailed, "A", at(-1), nil, false},
 		// A principal without the mode (no path that sets it) is the
 		// column's default, telflo_rollback.
-		{"unset, rolled_back latest", "", hrow("A", collectors.HistoryRolledBack, at(-5)), "", true},
-		{"unset, offered with FAILED", "", hrow("A", collectors.HistoryOffered, at(-5)), collectors.StatusFailed, true},
-		{"supervisor, rolled_back", fleets.SupervisorRollback, hrow("A", collectors.HistoryRolledBack, at(-5)), "", false},
-		{"supervisor, offered with FAILED", fleets.SupervisorRollback, hrow("A", collectors.HistoryOffered, at(-5)), collectors.StatusFailed, false},
-		{"no_rollback, rolled_back", fleets.NoRollback, hrow("A", collectors.HistoryRolledBack, at(-5)), "", false},
-		{"no_rollback, offered with FAILED", fleets.NoRollback, hrow("A", collectors.HistoryOffered, at(-5)), collectors.StatusFailed, false},
+		{"unset, rolled_back, reporting another hash", "", rolled, "", "C", nil, hash("B"), true},
+		{"unset, offered with a counted FAILED", "", offered, collectors.StatusFailed, "A", at(-1), nil, true},
+		{"supervisor, rolled_back", fleets.SupervisorRollback, rolled, "", "C", nil, hash("B"), false},
+		{"supervisor, offered with a counted FAILED", fleets.SupervisorRollback, offered, collectors.StatusFailed, "A", at(-1), nil, false},
+		{"no_rollback, rolled_back", fleets.NoRollback, rolled, "", "C", nil, hash("B"), false},
+		{"no_rollback, offered with a counted FAILED", fleets.NoRollback, offered, collectors.StatusFailed, "A", at(-1), nil, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			in := base()
-			in.Latest, in.Status = c.latest, c.status
-			if got := needsTarget(c.mode, in); got != c.want {
+			in.Latest, in.Status, in.Reported, in.ReportAt = c.latest, c.status, c.reported, c.reportAt
+			if got := needsTarget(c.mode, in, c.targetSHA); got != c.want {
 				t.Fatalf("needsTarget = %v, want %v", got, c.want)
 			}
 		})
