@@ -485,7 +485,7 @@ paths:
         newest first (by `publishedAt`, then id, both descending), with the
         collector groups assigned it (by fleet, then group) and how many
         collectors are pinned to it. `inUse` is whether any is used: while
-        one is, deleting it, or the configuration's, answers 409
+        one is, deleting it answers 409
         `publication_in_use`. A configuration with no published version
         answers an empty list. The organization must be registered (404
         `organization_not_found`).

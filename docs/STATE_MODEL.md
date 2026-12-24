@@ -4,7 +4,9 @@ This document explains the columns of `opamp_server.collector_instances`
 that say what a collector should run, what it was served and what it
 reports, the OpAMP messages they come from, and how the server computes a
 collector's sync and liveness from them, organization variables
-included.
+included. [Rollback](#rollback) covers `opamp_server.config_hist`, the
+history of what each collector was offered, which decides what to push
+when a configuration fails.
 
 If you are debugging "why does this collector read pending when I expect
 in sync", start at [Sync](#sync), then walk back through
@@ -82,6 +84,13 @@ poll that answers with its description, so it is never enrolled into a
 group it didn't name. A description naming no group is refused `403`
 (outcome `no_group`) too, never enrolled into the Default group.
 
+The description also carries the install's claim about rollback, the
+non-identifying attribute `telflo.automatic_config_rollback` (the string
+`true`), beside the setting `agent.automatic_config_rollback` that the
+supervisor never sends. A new collector is enrolled only when the claim
+matches its fleet's mode ([Rollback](#rollback)): a refusal is `403`, outcome
+`rollback_mode_mismatch`.
+
 
 ## Who writes what
 
@@ -92,10 +101,11 @@ Every agent-side write is the poll's (`handlers/`), through
 | Column | Written | Notes |
 |---|---|---|
 | `last_seen_at`, `enrollment_token_id` | by the poll statement itself | At most once per 15 s unless the token changed; `greatest` of the stored and the poll's time |
-| `served_*`, `served_at` | `Report.Served`: a push | The push's published version, the SHA-256 of the rendered bytes, and the poll's time. A re-delivery of a stuck failed collector is a push too, recorded at its own time |
+| `served_*`, `served_at` | `Report.Served`: a push | The push's published version, the SHA-256 of the rendered bytes, and the poll's time. A re-send of a `failed` history row, or of a rolled-back collector's target, is a push too, recorded at its own time (the rollback itself isn't: [Rollback](#rollback)) |
 | `served_*` | `Report.Reconciled`: no push | The collector already reports the rendered hash (a row re-enrolled, a retarget to identical bytes): the pointer and hash move; `served_at` is set only when it was null, to the earlier of now and its report's time |
 | `served_variables_stamp` | `Report.Served` and `Report.Reconciled`, or `Report.VariablesStamp` alone | The marker: the wanted stamp the poll filled the text in at, with a push or a reconcile; alone, without a push, when the collector was already served the resolved version's filled-in bytes but its marker differs (a change that left the bytes as they were). It is in no index, so its write stays HOT |
 | `effective_*` | `Report.Effective` | Every poll carrying a `RemoteConfigStatus` (APPLIED, APPLYING, FAILED); `effective_at` is the poll's time, so a re-report refreshes it. `effective_error` only with `failed`, bounded to 8 KiB |
+| `config_hist` (a row, or a status) | The poll, in `Report` ([Rollback](#rollback)); and the retry route, the only write outside a poll | A new version when what the collector should run changed; a row's status when its outcome is known. A steady poll writes none |
 | `collector_errors` (a row) | `RecordError` | Each FAILED (or health-gated) report: its message, or "The collector reported a failure without a message.", and the hash. The newest 100 per collector are kept, 30 days at most. A filled-in text over 1 MiB adds one row of its own ([The push](#the-push)) |
 | `full_state_requested_at` | `Report.FullStateRequestedAt` | When the poll asked the collector for its full state; see below |
 | `reported_*` | `Report.Reported` | Each only when it differs from the stored value (attributes whenever a description comes) |
@@ -126,15 +136,23 @@ answer:
 - for a collector something resolves for, whose sequence number is past 1
   (it polled before), when it has no `effective_sha256` (its row deleted
   and re-enrolled), or has reported `applying` or `failed` for more than
-  3 minutes (`StuckThreshold`); a stuck `failed` collector is re-delivered
-  the same bytes as well (a push, recorded served now), since a bare ask
-  only makes it repeat its verdict;
+  3 minutes (`StuckThreshold`);
 - for a collector nothing resolves for, on a fleet of either type (see
-  [Nothing resolved](#nothing-resolved)).
+  [Nothing resolved](#nothing-resolved));
+- along with a push of a configuration the collector may already run: a
+  `failed` history row re-sent, or the latest row pushed again because the
+  collector reports another hash ([Rollback](#rollback)), since a re-push of
+  bytes it already runs is otherwise never answered.
 
-Each ask but the hand-off's records `full_state_requested_at`, and is made
-only when that is null or 3 minutes old (`FullStateInterval`), whichever
-replica asks, so no collector is asked, or re-delivered to, on every poll.
+Each ask but the hand-off's and those two pushes' records
+`full_state_requested_at`, and is made only when that is null or 3 minutes
+old (`FullStateInterval`), whichever replica asks, so no collector is asked
+on every poll. A re-sent `failed` row is held to the same 3 minutes by its
+`pushed_at`.
+
+`full_state_requested_at`'s column comment (migration 00009) says it is
+written "with nothing resolved", but the column is also written for stuck or
+re-sent collectors; a future migration will correct the comment.
 
 
 ## The push
@@ -142,7 +160,8 @@ replica asks, so no collector is asked, or re-delivered to, on every poll.
 ```
 values   = the collector's organization variables (below), from the variables cache
 rendered = fill in (YAML of what resolved, values)
-push when served_sha256 != sha256(rendered), or a stuck failed re-delivery,
+push per the collector's history (Rollback): a new version when sha256(rendered)
+     isn't its latest row's, or a re-push the history rules ask for,
      unless the collector already reports sha256(rendered) (then Reconciled)
 ```
 
@@ -183,11 +202,242 @@ push when served_sha256 != sha256(rendered), or a stuck failed re-delivery,
   variable group that overrides nothing its text uses) has its marker moved
   alone, without a push.
 
-The push is keyed on delivery against intent, not reality: a
-collector that reports FAILED on what it was served isn't pushed it again
-every poll; the operator fixes the configuration and publishes, which
-changes the hash. Only the stuck re-delivery, at most every 3 minutes,
-repeats a push.
+The push is keyed on the collector's history, not on what it reports: it
+is pushed the filled-in bytes when they differ from its latest history row's
+(a new version). A collector that reports FAILED on what it was served isn't
+pushed it again: in a `telflo_rollback` or `no_rollback` fleet it is rolled
+back or marked `failed` on the first FAILED, and a rolled-back row never gets
+the failing configuration again; the operator fixes the configuration and
+publishes, which changes the hash, or retries. The pushes that repeat are
+a `failed` row re-sent with `ReportFullState` at most every 3 minutes, and
+the latest row pushed again, with `ReportFullState`, when the collector
+reports another hash.
+
+
+## Rollback
+
+A failed configuration takes a collector down: the supervisor restarts the
+collector on it every 5 s and never runs the previous one again. So the
+server keeps, per collector, a history of the configurations it offered it,
+and rolls the collector back to the last one that worked.
+
+### The history
+
+`opamp_server.config_hist` (migration 00014): one row per configuration
+offered to a collector, numbered 1, 2, 3 … per collector (`version`, unique
+per collector), with the filled-in bytes' SHA-256 (`config_hash`), a
+`status`, `pushed_at` (when the poll last pushed the row; null until then)
+and its times.
+
+| Status | Meaning |
+|---|---|
+| `offered` | pushed (or about to be), no answer counted yet |
+| `served_success` | the collector reported APPLIED for it |
+| `rolled_back` | it failed, and the collector went back to an earlier configuration |
+| `failed` | it failed and nothing was rolled back to: version 1, no earlier success, its target's publication purged, or a `no_rollback` fleet |
+| `superseded` | a newer version was offered before this one was answered |
+
+`rendered_configs` holds how to rebuild a version's bytes, not the bytes: its
+publication and a snapshot of the values of the variables its text
+references (`{}` for none), one row per distinct filled-in result per
+organization, never per collector. The rebuild, `orgvariables.Render`, must
+give `config_hash` again, or the row is no rollback target. A row whose
+recipe is gone (its publication purged) is kept in the history and can't be
+a target.
+
+**A report counts for a row only if it was recorded strictly after the row's
+`pushed_at`**: a row never pushed counts no report. Strictly, because a poll
+that records a status and pushes stamps both with the same time, and that
+status answers the previous push, not this one. Without it a retry of the
+same hash would be rolled back at once by the stored FAILED from before.
+
+### The three modes
+
+A fleet's `configRollback` (`fleets.config_rollback`) is one of:
+
+- **`telflo_rollback`** (the default, and every fleet that existed before
+  0.4.0): on the first failure of the latest row, the server pushes the
+  collector's last configuration that succeeded.
+- **`no_rollback`**: nothing rolls back; the failure is recorded (`failed`).
+- **`supervisor_rollback`**: the supervisor's own
+  `agent.automatic_config_rollback` restores, and the server records it and
+  stays out of its way.
+
+`telflo_rollback` and `no_rollback` can be switched either way with the
+fleet's PATCH; a switch affects the next failure (it can lag up to 10 s), and
+rollbacks already made stay. `supervisor_rollback` is fixed for the fleet's
+life, both ways (`409` `rollback_mode_fixed`), because the fleet's installs
+carry the supervisor's setting. So a new collector is enrolled only when its
+description's `telflo.automatic_config_rollback` agrees with its fleet:
+
+| Fleet | Attribute | Result |
+|---|---|---|
+| `supervisor_rollback` | `true` | enrolls |
+| `supervisor_rollback` | absent or not `true` | refused `403` |
+| `telflo_rollback`, `no_rollback` | absent or not `true` | enrolls |
+| `telflo_rollback`, `no_rollback` | `true` | refused `403` |
+
+The attribute is the install's claim, not the supervisor's setting (OpAMP
+reports neither): it catches a collector installed with another fleet's
+instructions, not a hand-edited file.
+
+All three modes apply to a poll of a collector something resolves for, whose
+agent accepts remote configuration (capability `0x2`), with a filled-in text
+that is neither empty nor over 1 MiB. Everything else behaves as it did
+before and writes no history row.
+
+### The flows
+
+The two flows are numbered diagrams, committed in `docs/workflows/` (open
+them with the VS Code Draw.io Integration extension):
+[telflo-rollback-workflow.drawio](workflows/telflo-rollback-workflow.drawio)
+for `telflo_rollback` and `no_rollback`, and
+[supervisor-rollback-workflow.drawio](workflows/supervisor-rollback-workflow.drawio)
+for `supervisor_rollback`. The code cites their steps in comments as
+`telflo-rollback-workflow.drawio #N` and `supervisor-rollback-workflow.drawio #N`;
+a change to a flow changes its diagram in the same commit. The steps below
+are in the order of the reasoning, not the diagrams' numbers.
+
+Every mode runs one pipeline: read the state (the poll statement also reads
+the collector's latest history row, by primary key, and the fleet's mode
+comes with the token check), decide, then apply the decision (the history
+writes ride the `Report` update; the push as before). Only the decision
+differs by mode, in two pure functions that see no protobuf and no database:
+`decideTelfloRollback` (`telflo_rollback` and `no_rollback`) and
+`decideSupervisorRollback`.
+
+#### `telflo_rollback` and `no_rollback`
+
+1. **The reported hash** is this message's `RemoteConfigStatus` hash, else the
+   stored `effective_sha256`.
+2. **The latest row** is read.
+3. **A reported hash that isn't the latest row's** (a bootstrap or local
+   configuration, one from before 0.4.0, an older version's) skips to the
+   wanted configuration (6): a failure there rolls nothing back.
+4. **Failed, and the row still `offered`: roll back.** Failed is a FAILED
+   report (the [health gate's](#the-health-gate-on-applied) included), or
+   APPLYING for the row's hash reported more than 3 minutes ago
+   (`StuckThreshold`); either only when the report counts for the row. It is
+   the first FAILED: waiting can't tell a recovered collector from one
+   crash-looping, since the supervisor sends no new status on recovery. The
+   row becomes `rolled_back`, and the **rollback target**, the newest
+   `served_success` row older than it whose recipe still rebuilds to its
+   hash, is rebuilt and pushed. With no target (version 1 failed, no earlier
+   success, a purged publication), or in a `no_rollback` fleet, the row
+   becomes `failed` instead and nothing is pushed. A rolled-back or failed row
+   is never offered again as a new version.
+5. **Success**: the reported hash is the latest row's, the row is `offered`
+   or `failed`, and the collector reports APPLIED for it in a report that
+   counts: the row becomes `served_success`, nothing is pushed. No soak time.
+6. **The wanted configuration** is worked out as for any poll: resolve, fill
+   in, hash.
+7. **The wanted hash differs from the latest row's** (or there is no row):
+   version n+1 is inserted `offered`, with its `rendered_configs` row, and
+   pushed. Exception: a collector with no rows that already reports APPLIED
+   for the wanted hash gets version 1 as `served_success` and no push (its
+   served pointer and marker reconcile as before). **This keeps an upgrade
+   from pushing every collector.** A configuration FAILED or APPLYING at the
+   upgrade doesn't take the exception.
+8. **The latest row is `rolled_back`**: the target is pushed again unless the
+   collector reports its hash. **It is `failed`**: the row's configuration is
+   pushed again, asking for the full state, at most every 3 minutes since its
+   `pushed_at`. The supervisor sees an unchanged configuration and answers
+   APPLIED at once without a restart: step 5 then marks a recovered collector
+   a success, and one still crash-looping is turned into failed by the health
+   gate again, changing nothing.
+9. **The collector reports the latest row's hash** in a report that counts for
+   it, or the row is `served_success`: nothing to push.
+10. **Otherwise** (the latest row is `offered` or `served_success` and the
+    collector reports another hash: a lost push, a stale report): the latest
+    is pushed again, asking for the full state, on every poll that gets
+    here, to an agent that reports its configuration status (capability
+    `ReportsRemoteConfig`, `0x1000`, **and** a stored `effective_sha256`). Its
+    answer reports the latest hash, and step 9 ends it. Any other agent is
+    pushed once and then treated as served.
+
+When a poll inserts n+1 while the latest row is still `offered`, that row
+becomes `superseded` in the same statement, in every mode. Nothing but the
+history itself reads it.
+
+A rollback doesn't move `served_*`: they keep pointing at the version that
+failed, so its served version and stamp still match what resolves and the
+collector doesn't read pending. `effective_*` are written as always.
+
+#### `supervisor_rollback`
+
+The fleet's supervisors run with `agent.automatic_config_rollback: true`. On
+a failed apply the supervisor restores its last working configuration itself,
+reports FAILED for the new hash, and reports APPLIED for the restored hash
+once its `config_apply_timeout` runs out. It won't restore twice in a row,
+and repeated pushes of a failing configuration leave it crash-looping on it.
+So the server records what the supervisor did, and never pushes an `offered`
+row twice.
+
+1. **Read** the reported status and hash and the latest row, as above.
+2. **The latest row is `offered` and a status was recorded since its push**
+   (strictly after `pushed_at`):
+   - APPLIED for its hash: it becomes `served_success`, nothing is pushed.
+   - **APPLIED for another hash: the supervisor rolled back.** The row becomes
+     `rolled_back`, nothing is pushed. A hash no row has is still a rollback.
+   - FAILED for its hash, or still APPLYING: go on. The row stays `offered`,
+     the restore follows and its APPLIED marks the row on a later poll. Going
+     on still delivers a configuration published meanwhile, which a collector
+     whose supervisor couldn't restore would otherwise never get; such a row
+     stays `offered` and the collector shows `failed` from its status.
+3. **The wanted configuration** is worked out as above.
+4. **The wanted hash differs from the latest row's** (or there is no row):
+   version n+1 `offered` is inserted and pushed, with the version-1
+   exception above.
+5. **The latest row is `rolled_back` or `failed`**: nothing is pushed, ever.
+   Only a retry or a new configuration tries again.
+6. **The collector reports the latest row's hash** (a report that counts, or
+   the row is `served_success`): nothing to push.
+7. **The latest row is `offered` and already pushed**: no answer yet. The
+   server asks for the full state, with no configuration, under the
+   `full_state_requested_at` / `FullStateInterval` guard (at most every
+   3 minutes), and never pushes it again, because it may be the one failing.
+8. **Otherwise** (a retry not yet pushed, or a `served_success` row the
+   collector no longer runs): the row is pushed, asking for the full state.
+
+There is no stuck-APPLYING timer: the supervisor's `config_apply_timeout`
+does that. Who rolled a collector back is read from its fleet's mode.
+
+What the supervisor does, for installs: it saves its last working
+configuration only when one pushed with rollback on reaches APPLIED, so a
+collector's first configuration has nothing to restore, and a collector is
+protected only from the first configuration applied after the setting is on.
+With a 30 s apply timeout a successful configuration is reported APPLIED only
+after 30 s, so installs of a `supervisor_rollback` fleet need a
+`config_apply_timeout` of about 30 s. A supervisor restarted after a rollback
+reports the failed hash from its stored state, which is harmless once the row
+is `rolled_back`; a restart inside the timeout leaves the row `offered`,
+showing `failed`, until a retry or a new configuration. The setting needs
+supervisor 0.157.0 or later.
+
+### Retry
+
+`POST …/fleets/{f}/collectors/{c}/retry` inserts version n+1 with the latest
+row's hash, `offered` and never pushed, when that row is `rolled_back` or
+`failed` (else `409` `collector_not_retryable`). The next poll pushes it once
+(step 10 above, step 8 of the supervisor flow), and it succeeds or rolls back
+like any `offered` row. It is the only history write outside a poll. A retry
+and a poll inserting n+1 at once are settled by the unique version: the loser
+reads again, and the poll's own report is still written.
+
+### Publications are history
+
+A rollback rebuilds from a publication, so publications are permanent:
+`DELETE …/configurations/{c}/publications` is gone. A publication's own
+delete stays, as a purge (a secret pasted into a configuration): `409`
+`publication_in_use` while a group or a collector uses it, and its
+`rendered_configs` rows go with it, so a collector whose rollback target it
+was has none.
+
+### Cleanup
+
+The existing cleanup (`collectors.Cleanup`, under its advisory lock) keeps
+each collector's last 10 history rows and always its newest `served_success`
+row, then deletes the `rendered_configs` rows no history row points to.
 
 
 ## Organization variables
@@ -348,11 +598,19 @@ if nothing resolves:                                   unassigned
 if never served, or served another published version than the resolved one,
    or served_variables_stamp (0 when null) < the wanted stamp,
    or no report since it was served (effective_at < served_at):   pending
-if effective_status == failed:                         failed
+if the latest config_hist row is rolled_back:          rolled_back
+if the latest config_hist row is failed,
+   or effective_status == failed:                      failed
 if effective_status == applied:
     effective_sha256 == served_sha256 ?                in_sync : drifted
 otherwise (applying):                                  pending
 ```
+
+The API calls the `rolled_back` sync `rolledBack`, and the fleet summaries
+count it. It reads the same in every mode (who rolled back is the fleet's
+mode), and means the collector went back to something: a row marked `failed`
+reads `failed` whatever the collector reported since. List, `Get` and the
+summaries join each collector's latest history row.
 
 `effective_at >= served_at` answers "is its last report about what it was
 last served?": a report from before a
@@ -425,7 +683,7 @@ error text: it never reaches a log line or a span.
 ## The poll's data access
 
 A steady poll is one statement (`store/collectors`' `Poll`): the collector
-before its heartbeat, the coalesced heartbeat, what resolves, by its
+before its heartbeat, its latest history row, the coalesced heartbeat, what resolves, by its
 SHA-256, the collector's and its group's variable groups with their stamps,
 and the organization's counter and generation. The YAML and the variables
 come from their caches; nothing else is read or written unless something
@@ -461,6 +719,26 @@ collectors, the worst case's push herd.
 | An unused value's change | 10,000 polls, 0 pushes, 0 report writes, every collector in sync (each run) |
 | The fill-in's CPU per steady poll | 10.5 µs for the 3,528-byte text with 10 references (10.4–11.3 µs; 6.2–6.6 µs of wall time); 436.8 µs for 256 KiB (429.9–461.5 µs); 3.8 µs with no live reference (3.8–4.2 µs) |
 | The process's CPU per steady poll, the load generator's included | 311–326 µs |
+
+**The history's cost.** 0.4.0 adds the latest history row to the poll
+statement and a join of it to the counts and the lists. The benchmark ran on
+`main` and on this release one after the other on the same machine, once
+each, so read the pair as the change, not as the table's medians:
+
+| What | `main` | 0.4.0 |
+|---|---|---|
+| The steady poll, p50 | 0.96 ms | 1.02 ms |
+| The fleet counts (`SummariesForFleets`), p50 | 13.58 ms | 24.03 ms (about 1.8×) |
+| A page of 50 (`List`), p50 | 2.28 ms | 2.72 ms |
+| One collector (`Get`), p50 | 0.60 ms | 0.68 ms |
+
+**The rollback herd** (the benchmark's `rollback herd` sub-benchmark, run with the rest as
+[testing.md](testing.md) says): a push
+reaches all 10,000 collectors and each reports FAILED. Every one was rolled
+back in 6.88 s in all. Each rollback poll took p50 10.71 ms, p95 13.83 ms,
+max 22.19 ms, **measured with 16 workers polling at once, so not comparable
+to the steady single poll's p50 above**. The fleet counts with every
+collector rolled back: p50 26.55 ms.
 
 An earlier set of three runs, at 500 variables and on a more
 loaded machine (a load average of 9 to 63), saturated the load generator

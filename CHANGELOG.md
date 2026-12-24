@@ -5,6 +5,41 @@ act when you upgrade; [docs/upgrading.md](docs/upgrading.md) says what to
 do. Each release's binaries, image and chart are on its
 [GitHub release](https://github.com/telflo/opamp-server/releases).
 
+## 0.4.0 (unreleased)
+
+- **Breaking:** every existing fleet becomes `telflo_rollback`, so
+  rollbacks are on from this release: on a collector's first failure the
+  server pushes the last configuration that collector ran successfully, and
+  never offers the failed one again until a new configuration or a retry.
+  To keep the old behaviour for a fleet, switch it to `no_rollback` with
+  `PATCH …/fleets/{f}` and `{"configRollback": "no_rollback"}`; the failure
+  is then only recorded.
+- **Breaking:** a collector's sync can be `rolledBack` (the API, and a
+  required `rolledBack` count in the fleet summaries): its latest
+  configuration failed and it went back to an earlier one. A client that
+  validates the sync values strictly must accept `rolledBack` before 0.4.0
+  is deployed; telflo must ship that first.
+- **Breaking:** `DELETE …/configurations/{c}/publications` is removed:
+  publications are history, which a rollback rebuilds from. Delete one
+  publication at a time with `DELETE …/publications/{p}`, still refused
+  `409` `publication_in_use` while a group or a collector uses it.
+- **Breaking:** enrollment refuses (`403`) a new collector whose
+  `telflo.automatic_config_rollback` attribute doesn't match its fleet's
+  mode: `true` is required for a `supervisor_rollback` fleet and refused
+  for the others.
+- A fleet has a `configRollback`: `telflo_rollback` (the default),
+  `no_rollback` or `supervisor_rollback`, set on create and switched between
+  the first two with `PATCH`. `supervisor_rollback` is fixed for the fleet's
+  life (`409` `rollback_mode_fixed`): the supervisor rolls back itself, and
+  the server records it. See [docs/STATE_MODEL.md](docs/STATE_MODEL.md#rollback).
+- `POST …/fleets/{f}/collectors/{c}/retry` offers a rolled-back or failed
+  configuration again.
+- A `failed` configuration is re-sent at most every 3 minutes, as a stuck
+  failed collector was; a rolled-back one never gets the failing
+  configuration again.
+- Schema 14: `config_hist`, `rendered_configs` and `fleets.config_rollback`
+  (additive).
+
 ## 0.3.3 (2026-12-14)
 
 - Built with Go 1.27.5, which fixes vulnerabilities in Go 1.27.4's

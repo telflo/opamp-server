@@ -25,8 +25,6 @@ func target(hash string) *collectors.RollbackTarget {
 	return &collectors.RollbackTarget{HistoryRow: collectors.HistoryRow{Version: 1, SHA256: hash, Status: collectors.HistoryServedSuccess}}
 }
 
-func hs(s collectors.HistoryStatus) *collectors.HistoryStatus { return &s }
-
 // want is a decision in comparable form.
 type want struct {
 	push      pushKind

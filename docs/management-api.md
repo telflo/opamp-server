@@ -48,7 +48,6 @@ answers a plain `404`, as an unknown id does.
 | `GET …/publications/{p}` | `200` with its `yaml`; `404` |
 | `DELETE …/publications/{p}` | `204`; `404`; `409` `publication_in_use` while a collector group is assigned it or a collector is pinned to it |
 | `GET …/publications?configurationId=…&limit=…&cursor=…` | `200` one page, newest first, without `yaml`; `nextCursor` for the next page, or null on the last. `configurationId` is required; `limit` is 1 to 100, default 50 |
-| `DELETE …/configurations/{c}/publications` | `204`, whether or not any existed; `409` `publication_in_use`, deleting none, while a group or a collector uses any of them |
 | `GET …/configurations/{c}/usage` | `200` the configuration's published versions, newest first, each with the groups assigned it and how many collectors are pinned to it, and `inUse` |
 | `GET /health` | `200 ok`; no secret, no database |
 | `GET /ready` | `200 ready` once the process serves and reaches its database; `503 not ready` otherwise; no secret ([agent-endpoint.md](agent-endpoint.md)) |
@@ -90,14 +89,15 @@ at once.
 
 | Method and path | Does |
 |---|---|
-| `POST …/fleets` with `{"id"?, "label", "type", "rotateExpiresAt", "actor"}` | `201` the fleet, its "Default" group, and both tokens' **bearers**; `200` the fleet without bearers when the id is already this fleet (a safe retry); `409` `fleet_conflict` or `fleet_label_taken`. `type` is `server` or `kubernetes-supervisor` |
+| `POST …/fleets` with `{"id"?, "label", "type", "configRollback"?, "rotateExpiresAt", "actor"}` | `201` the fleet, its "Default" group, and both tokens' **bearers**; `200` the fleet without bearers when the id is already this fleet (a safe retry); `409` `fleet_conflict` or `fleet_label_taken`. `type` is `server` or `kubernetes-supervisor`; `configRollback` is `telflo_rollback` (the default), `no_rollback` or `supervisor_rollback` ([Rollback](STATE_MODEL.md#rollback)) |
 | `GET …/fleets?status=&limit=&cursor=`, `GET …/fleets/{f}` | the fleets, newest first, or one, each with its collectors counted by liveness and by sync, when one was last seen, and its rotate token's state |
-| `PATCH …/fleets/{f}` | `label`, `status` (`archived` or `active`); `409` `fleet_label_taken` |
+| `PATCH …/fleets/{f}` | `label`, `status` (`archived` or `active`), `configRollback` (between `telflo_rollback` and `no_rollback`); `409` `fleet_label_taken`, or `rollback_mode_fixed` for a switch to or from `supervisor_rollback` |
 | `DELETE …/fleets/{f}` | `204`, with its groups, collectors and tokens; `503` `delete_in_progress` ([Long deletes](#long-deletes)) |
 | `GET`, `POST …/fleets/{f}/groups`; `GET`, `PATCH`, `DELETE …/groups/{g}` | the groups; create or change one: its name, its published version, its variable group, and `annotations`, your own JSON data, which the server stores and never reads; `409` `collector_group_name_taken`; `422` `publication_not_found`, `variable_group_not_found` or `variables_undefined`. The Default group can't be deleted (`409` `collector_group_is_default`); deleting another deletes its collectors |
 | `GET …/fleets/{f}/collectors?q=&groupId=&sort=&order=&limit=&cursor=` | the collectors, searched by name and addresses (`q`), sorted by `created`, `lastSeen` or `name` |
 | `GET`, `PATCH`, `DELETE …/collectors/{c}` | one, with what it's served and what it reports; rename it, move it to another group, pin a published version (`{"kind": "publication", "id"}`) or a variable group (`pinnedVariableGroupId`), or `null` to unpin; delete it (it enrolls again on its next poll, see [agent-endpoint.md](agent-endpoint.md)) |
 | `POST …/fleets/{f}/collectors/pin` | pin or unpin up to 500 collectors at once |
+| `POST …/fleets/{f}/collectors/{c}/retry` | `201` `{"version"}`: offers the collector's rolled-back or failed configuration again, as the next version of its history, which its next poll pushes; `409` `collector_not_retryable` when its latest configuration is neither rolled back nor failed, or it has none |
 | `GET …/collectors/{c}/errors` | its error history, newest first (the newest 100, 30 days at most) |
 | `GET …/fleets/{f}/tokens` | the fleet's tokens, each with the collectors seen on it in the last 5 minutes; never a bearer |
 | `GET …/fleets/{f}/tokens/events?limit=&cursor=` | the token events (`issued`, `viewed`, `rotated`, `revoked`), newest first, each with its `actor` |
