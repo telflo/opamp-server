@@ -684,8 +684,6 @@ func assertPublishedVersionsInUseAreKept(t *testing.T, s *Server, snapshot func(
 	before := snapshot()
 	expectError(t, "delete the published version", call(s, http.MethodDelete, publicationTarget(orgA, publicationA), nil, ""),
 		http.StatusConflict, codePublicationInUse, messagePublicationInUse)
-	expectError(t, "delete the configuration's", call(s, http.MethodDelete, configurationTarget(orgA, configurationA), nil, ""),
-		http.StatusConflict, codePublicationInUse, messageConfigurationPublicationInUse)
 	if after := snapshot(); after != before {
 		t.Fatalf("a refused delete changed something:\n%s\n%s", before, after)
 	}
@@ -700,7 +698,7 @@ func assertPublishedVersionsInUseAreKept(t *testing.T, s *Server, snapshot func(
 	if usage.InUse || len(usage.Publications) != 1 || usage.Publications[0].PinnedCollectors != 0 || len(usage.Publications[0].Groups) != 0 {
 		t.Fatalf("the usage once unused = %+v", usage)
 	}
-	expectStatus(t, "delete the configuration's, unused", call(s, http.MethodDelete, configurationTarget(orgA, configurationA), nil, ""), http.StatusNoContent)
+	expectStatus(t, "delete the published version, unused", call(s, http.MethodDelete, publicationTarget(orgA, publicationA), nil, ""), http.StatusNoContent)
 	expectError(t, "the published version is gone", call(s, http.MethodGet, publicationTarget(orgA, publicationA), nil, ""),
 		http.StatusNotFound, codeNotFound, messageNotFound)
 	decodeInto(t, call(s, http.MethodGet, usageTarget(orgA, configurationA), nil, "").Body.Bytes(), &usage)

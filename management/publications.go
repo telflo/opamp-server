@@ -22,9 +22,8 @@ import (
 // answers 404 organization_not_found for an organization that isn't
 // registered, once its path ids are read and before anything else.
 const (
-	publicationPath               = apiPrefix + "v1/organizations/{organizationId}/publications/{publicationId}"
-	publicationsPath              = apiPrefix + "v1/organizations/{organizationId}/publications"
-	configurationPublicationsPath = apiPrefix + "v1/organizations/{organizationId}/configurations/{configurationId}/publications"
+	publicationPath  = apiPrefix + "v1/organizations/{organizationId}/publications/{publicationId}"
+	publicationsPath = apiPrefix + "v1/organizations/{organizationId}/publications"
 )
 
 // The list's page size.
@@ -50,7 +49,6 @@ func (s *Server) registerPublications() {
 	s.api.handle("GET "+publicationPath, getOnly(s.getPublication))
 	s.api.handle("DELETE "+publicationPath, http.HandlerFunc(s.deletePublication))
 	s.api.handle("GET "+publicationsPath, getOnly(s.listPublications))
-	s.api.handle("DELETE "+configurationPublicationsPath, http.HandlerFunc(s.deleteConfigurationPublications))
 }
 
 // getOnly answers HEAD with 404: ServeMux routes HEAD to a GET pattern, but
@@ -145,8 +143,7 @@ func (s *Server) getPublication(w http.ResponseWriter, r *http.Request) {
 
 // The in-use refusals' fixed messages.
 const (
-	messagePublicationInUse              = "A collector group or a collector uses this published version."
-	messageConfigurationPublicationInUse = "A collector group or a collector uses one of the configuration's published versions."
+	messagePublicationInUse = "A collector group or a collector uses this published version."
 )
 
 // deletePublication is DELETE …/publications/{publicationId}: 204, or 404,
@@ -173,36 +170,6 @@ func (s *Server) deletePublication(w http.ResponseWriter, r *http.Request) {
 	default:
 		w.WriteHeader(http.StatusNoContent)
 	}
-}
-
-// deleteConfigurationPublications is DELETE
-// …/configurations/{configurationId}/publications: 204 whether or not any
-// existed, once the organization is registered; or 409 publication_in_use,
-// deleting none, while a collector group or a collector uses any of them.
-func (s *Server) deleteConfigurationPublications(w http.ResponseWriter, r *http.Request) {
-	organizationID, rerr := pathUUID(r, "organizationId")
-	if rerr != nil {
-		writeRequestError(w, rerr)
-		return
-	}
-	configurationID, rerr := pathUUID(r, "configurationId")
-	if rerr != nil {
-		writeRequestError(w, rerr)
-		return
-	}
-	if !s.requireOrganization(w, r, organizationID) {
-		return
-	}
-	_, err := s.publications.DeleteForConfiguration(r.Context(), organizationID, configurationID)
-	switch {
-	case errors.Is(err, publications.ErrInUse):
-		writeError(w, http.StatusConflict, codePublicationInUse, messageConfigurationPublicationInUse)
-		return
-	case err != nil:
-		s.storeFailed(w, r, storePublications, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
 }
 
 // listPublications is GET …/publications?configurationId=…&limit=…&cursor=…:

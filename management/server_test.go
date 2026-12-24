@@ -119,10 +119,6 @@ func (s noStore) Delete(context.Context, uuid.UUID, uuid.UUID) (bool, error) {
 	return false, s.fail()
 }
 
-func (s noStore) DeleteForConfiguration(context.Context, uuid.UUID, uuid.UUID) (int, error) {
-	return 0, s.fail()
-}
-
 func (s noStore) Usage(context.Context, uuid.UUID, uuid.UUID) ([]publications.Usage, error) {
 	return nil, s.fail()
 }

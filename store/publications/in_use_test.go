@@ -17,8 +17,7 @@ import (
 )
 
 // A published version a collector group is assigned, or a collector pinned
-// to, is not deleted, alone or with its configuration's (ErrInUse, deleting
-// nothing of either). Once nothing uses it, it deletes.
+// to, is not deleted (ErrInUse, deleting nothing). Once nothing uses it, it deletes.
 func TestDeleteRefusesAPublishedVersionAGroupOrACollectorUses(t *testing.T) {
 	storetest.Each(t, testDatabase, func(t *testing.T, s *storetest.Stores) {
 		ctx := context.Background()
@@ -45,9 +44,6 @@ func TestDeleteRefusesAPublishedVersionAGroupOrACollectorUses(t *testing.T) {
 			if deleted, err := s.Publications.Delete(ctx, storetest.OrgA, used.ID); !errors.Is(err, publications.ErrInUse) || deleted {
 				t.Fatalf("Delete while %s = %v, %v; want ErrInUse", by, deleted, err)
 			}
-			if deleted, err := s.Publications.DeleteForConfiguration(ctx, storetest.OrgA, used.ConfigurationID); !errors.Is(err, publications.ErrInUse) || deleted != 0 {
-				t.Fatalf("DeleteForConfiguration while %s = %v, %v; want ErrInUse", by, deleted, err)
-			}
 			s.Unchanged(t, "the refused deletes", storetest.OrgA, before)
 		}
 		assertRefused("a group is assigned it")
@@ -73,8 +69,8 @@ func TestDeleteRefusesAPublishedVersionAGroupOrACollectorUses(t *testing.T) {
 		if _, err := s.Fleets.Delete(ctx, storetest.OrgA, c.Fleet.ID); err != nil {
 			t.Fatal(err)
 		}
-		if deleted, err := s.Publications.DeleteForConfiguration(ctx, storetest.OrgA, used.ConfigurationID); err != nil || deleted != 1 {
-			t.Fatalf("DeleteForConfiguration once unused = %v, %v", deleted, err)
+		if deleted, err := s.Publications.Delete(ctx, storetest.OrgA, used.ID); err != nil || !deleted {
+			t.Fatalf("Delete once unused = %v, %v", deleted, err)
 		}
 		if !strings.Contains(s.Dump(t, storetest.OrgB), storetest.PubB.String()) {
 			t.Fatal("B's published version went")
@@ -161,6 +157,41 @@ func TestUsageAnswersEachPublishedVersionWithWhatUsesIt(t *testing.T) {
 		if ofB, err := s.Publications.Usage(ctx, storetest.OrgB, b.ConfigurationID); err != nil || len(ofB) != 1 ||
 			len(ofB[0].Groups) != 1 || ofB[0].Groups[0].FleetID != theirs.Fleet.ID || ofB[0].PinnedCollectors != 0 {
 			t.Fatalf("B's usage of its own = %+v, %v", ofB, err)
+		}
+	})
+}
+
+// A purge takes the publication's recipes (rendered_configs, which the
+// foreign key cascades) and no other publication's.
+func TestAPurgeTakesItsRecipes(t *testing.T) {
+	storetest.Each(t, testDatabase, func(t *testing.T, s *storetest.Stores) {
+		ctx := context.Background()
+		for org, publication := range map[uuid.UUID]uuid.UUID{storetest.OrgA: storetest.PubA, storetest.OrgB: storetest.PubB} {
+			if _, err := s.Databases.Owner.Exec(ctx, `
+				insert into opamp_server.rendered_configs (organization_id, config_hash, publication_id, "values", created_at)
+				values ($1, $2, $3, '{}', $4)`, org, strings.Repeat(publication.String()[:1], 64), publication, storetest.Now); err != nil {
+				t.Fatal(err)
+			}
+		}
+		recipes := func(publication uuid.UUID) (n int) {
+			t.Helper()
+			if err := s.Databases.Owner.QueryRow(ctx,
+				`select count(*) from opamp_server.rendered_configs where publication_id = $1`, publication).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+		if recipes(storetest.PubA) != 1 || recipes(storetest.PubB) != 1 {
+			t.Fatal("the recipes weren't inserted")
+		}
+		if deleted, err := s.Publications.Delete(ctx, storetest.OrgA, storetest.PubA); err != nil || !deleted {
+			t.Fatalf("Delete = %v, %v", deleted, err)
+		}
+		if n := recipes(storetest.PubA); n != 0 {
+			t.Errorf("the purged publication's %d recipes remain", n)
+		}
+		if n := recipes(storetest.PubB); n != 1 {
+			t.Errorf("another publication's recipes = %d, want 1", n)
 		}
 	})
 }

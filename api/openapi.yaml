@@ -467,47 +467,6 @@ paths:
           $ref: "#/components/responses/OrganizationNotFound"
         "500":
           $ref: "#/components/responses/InternalError"
-  /api/v1/organizations/{organizationId}/configurations/{configurationId}/publications:
-    parameters:
-      - $ref: "#/components/parameters/organizationId"
-      - name: configurationId
-        in: path
-        required: true
-        description: The configuration whose publications to delete.
-        schema:
-          $ref: "#/components/schemas/Uuid"
-    delete:
-      operationId: deleteConfigurationPublications
-      tags: [publications]
-      summary: Delete every publication of a configuration (a hard delete).
-      description: |
-        Answers 204 whether or not any existed, once the organization is
-        registered (else 404 `organization_not_found`). Other organizations'
-        publications are untouched. While a collector group or a collector
-        uses any of the configuration's published versions, none is deleted:
-        409 `publication_in_use` (`…/configurations/{configurationId}/usage`
-        says what uses them).
-      responses:
-        "204":
-          description: Deleted, or there were none.
-        "400":
-          $ref: "#/components/responses/InvalidRequest"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "404":
-          $ref: "#/components/responses/OrganizationNotFound"
-        "409":
-          description: A collector group or a collector uses one of the published versions; nothing was deleted.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-              example:
-                error:
-                  code: publication_in_use
-                  message: A collector group or a collector uses one of the configuration's published versions.
-        "500":
-          $ref: "#/components/responses/InternalError"
   /api/v1/organizations/{organizationId}/configurations/{configurationId}/usage:
     parameters:
       - $ref: "#/components/parameters/organizationId"

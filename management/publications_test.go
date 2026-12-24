@@ -830,33 +830,22 @@ func TestDeleteOneIs204Then404AndNeverAnotherOrganizations(t *testing.T) {
 		http.StatusBadRequest, codeInvalidRequest, "publicationId must be a UUID.")
 }
 
-func TestDeleteConfigurationRemovesExactlyItsPublicationsInTheOrganization(t *testing.T) {
+// Publications are history: a rollback rebuilds a config from its
+// publication, so the delete of a configuration's publications is gone.
+func TestTheConfigurationPublicationsDeleteIsGone(t *testing.T) {
 	s, _, _ := apiServer(t)
-	var ours []string
-	for range 3 {
-		id := uuid.NewString()
-		ours = append(ours, id)
-		expectStatus(t, "POST", publish(s, orgA, id, validBody(sampleYAML)), http.StatusCreated)
+	expectStatus(t, "POST", publish(s, orgA, uuid.NewString(), validBody(sampleYAML)), http.StatusCreated)
+	target := "/api/v1/organizations/" + orgA + "/configurations/" + configurationA + "/publications"
+	got := call(s, http.MethodDelete, target, nil, "")
+	if got.Code != http.StatusNotFound && got.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("DELETE %s: %d %s, want 404 or 405", target, got.Code, got.Body.String())
 	}
-	otherConfiguration, theirs := uuid.NewString(), uuid.NewString()
-	expectStatus(t, "POST", publish(s, orgA, otherConfiguration, validBody(sampleYAML).with("configuration.id", configurationB)), http.StatusCreated)
-	expectStatus(t, "POST", publish(s, orgB, theirs, validBody(sampleYAML)), http.StatusCreated)
-
-	for range 2 { // the second time there are none: 204 still
-		got := call(s, http.MethodDelete, configurationTarget(orgA, configurationA), nil, "")
-		if got.Code != http.StatusNoContent || got.Body.Len() != 0 {
-			t.Fatalf("DELETE: %d %q, want 204 and no body", got.Code, got.Body.String())
+	for _, route := range s.routes() {
+		if strings.Contains(route, "configurations/{configurationId}/publications") {
+			t.Errorf("the route %q is registered", route)
 		}
 	}
-	for _, id := range ours {
-		expectStatus(t, "GET a deleted one", call(s, http.MethodGet, publicationTarget(orgA, id), nil, ""), http.StatusNotFound)
-	}
-	expectStatus(t, "GET A's other configuration's", call(s, http.MethodGet, publicationTarget(orgA, otherConfiguration), nil, ""), http.StatusOK)
-	expectStatus(t, "GET B's", call(s, http.MethodGet, publicationTarget(orgB, theirs), nil, ""), http.StatusOK)
-	expectError(t, "a non-UUID configuration", call(s, http.MethodDelete, configurationTarget(orgA, "x"), nil, ""),
-		http.StatusBadRequest, codeInvalidRequest, "configurationId must be a UUID.")
-	expectError(t, "a non-UUID organization", call(s, http.MethodDelete, configurationTarget("x", configurationA), nil, ""),
-		http.StatusBadRequest, codeInvalidRequest, "organizationId must be a UUID.")
+	expectStatus(t, "the publication survives", call(s, http.MethodGet, listTarget(orgA, "?configurationId="+configurationA), nil, ""), http.StatusOK)
 }
 
 // A failing store answers 500 internal_error, and the log line says which
@@ -868,7 +857,6 @@ func TestAFailingStoreIs500WithoutDetail(t *testing.T) {
 		{http.MethodGet, publicationTarget(orgA, publicationA)},
 		{http.MethodDelete, publicationTarget(orgA, publicationA)},
 		{http.MethodGet, listTarget(orgA, "?configurationId="+configurationA)},
-		{http.MethodDelete, configurationTarget(orgA, configurationA)},
 	} {
 		var payload []byte
 		if request.method == http.MethodPost {
@@ -878,7 +866,7 @@ func TestAFailingStoreIs500WithoutDetail(t *testing.T) {
 		expectError(t, request.method+" "+request.target, got, http.StatusInternalServerError, codeInternalError, messageInternalError)
 	}
 	logged := log.String()
-	if strings.Count(logged, `"msg":"the publications store failed"`) != 5 {
+	if strings.Count(logged, `"msg":"the publications store failed"`) != 4 {
 		t.Fatalf("the failures weren't each logged: %s", logged)
 	}
 	if strings.Contains(logged, errStoreDown.Error()) {
@@ -901,7 +889,6 @@ func TestThePublicationRoutesLogNoContents(t *testing.T) {
 	post(s, orgA, marked.with("version.number", 0))
 	call(s, http.MethodGet, publicationTarget(orgA, publicationA), nil, "")
 	call(s, http.MethodGet, listTarget(orgA, "?configurationId="+configurationA), nil, "")
-	call(s, http.MethodDelete, configurationTarget(orgA, configurationA), nil, "")
 
 	logged := log.String()
 	for _, leaked := range []string{

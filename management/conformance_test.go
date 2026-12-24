@@ -327,7 +327,6 @@ func conformanceCases() []conformanceCase {
 	posted := listTarget(orgA, "")
 	withID := valid.with("id", publicationA)
 	list := listTarget(orgA, "?configurationId="+configurationA)
-	configuration := configurationTarget(orgA, configurationA)
 	tooLarge := []byte(`{"yaml":"` + strings.Repeat("y", MaxBodyBytes) + `"}`)
 	organizationsTarget := organizationsPath
 	organization := organizationTarget(orgA)
@@ -396,9 +395,6 @@ func conformanceCases() []conformanceCase {
 		{name: "list under an unregistered organization", method: http.MethodGet, target: listTarget(orgC, "?configurationId="+configurationA),
 			status: 404, conforms: true},
 		{name: "list registry down", method: http.MethodGet, target: list, failingOrganizations: true, status: 500, conforms: true},
-		{name: "delete configuration under an unregistered organization", method: http.MethodDelete, target: configurationTarget(orgC, configurationA),
-			status: 404, conforms: true},
-		{name: "delete configuration registry down", method: http.MethodDelete, target: configuration, failingOrganizations: true, status: 500, conforms: true},
 
 		{name: "post created", method: http.MethodPost, target: posted, contentType: jsonType, payload: valid.bytes(), status: 201, conforms: true},
 		{name: "post created, nullable fields null", method: http.MethodPost, target: posted, contentType: jsonType,
@@ -472,12 +468,6 @@ func conformanceCases() []conformanceCase {
 		{name: "list with limit over 100", method: http.MethodGet, target: list + "&limit=101", status: 400, conforms: false},
 		{name: "list without the secret", method: http.MethodGet, target: list, unauthenticated: true, status: 401, conforms: false},
 		{name: "list store down", method: http.MethodGet, target: list, failingStore: true, status: 500, conforms: true},
-
-		{name: "delete configuration", method: http.MethodDelete, target: configuration, seed: seedPublication(orgA, publicationA, valid), status: 204, conforms: true},
-		{name: "delete configuration, none", method: http.MethodDelete, target: configuration, status: 204, conforms: true},
-		{name: "delete configuration invalid path id", method: http.MethodDelete, target: configurationTarget(orgA, "x"), status: 400, conforms: false},
-		{name: "delete configuration without the secret", method: http.MethodDelete, target: configuration, unauthenticated: true, status: 401, conforms: false},
-		{name: "delete configuration store down", method: http.MethodDelete, target: configuration, failingStore: true, status: 500, conforms: true},
 	}, slices.Concat(fleetConformanceCases(), collectorConformanceCases(), variableConformanceCases(), codeConformanceCases(),
 		apiKeyConformanceCases())...)
 }
@@ -690,8 +680,8 @@ func TestEveryRegisteredRouteIsDocumentedAndEveryOperationRegistered(t *testing.
 			t.Errorf("the diagnostic route %s isn't registered", pattern)
 		}
 	}
-	if len(routes) != 53 {
-		t.Errorf("the server registers %v, want the four organization routes, the six publication routes, "+
+	if len(routes) != 52 {
+		t.Errorf("the server registers %v, want the four organization routes, the five publication routes, "+
 			"the sixteen fleet routes, the seven collector routes, the two limits routes, the eleven variables routes, "+
 			"the five API key routes, /health and /ready", routes)
 	}

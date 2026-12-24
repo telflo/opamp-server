@@ -218,7 +218,5 @@ func collectorConformanceCases() []conformanceCase {
 		{name: "delete a published version a group uses", method: del, target: publicationTarget(orgA, publicationA), seed: inUse, status: 409, conforms: true},
 		{name: "delete a published version a collector is pinned to", method: del, target: publicationTarget(orgA, publicationA), seed: pinnedInUse,
 			status: 409, conforms: true},
-		{name: "delete a configuration's published versions, one in use", method: del, target: configurationTarget(orgA, configurationA),
-			seed: inUse, status: 409, conforms: true},
 	}
 }

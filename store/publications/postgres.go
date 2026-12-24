@@ -271,25 +271,6 @@ func (s *Postgres) Delete(ctx context.Context, organizationID, id uuid.UUID) (de
 	return tag.RowsAffected() == 1, nil
 }
 
-// DeleteForConfiguration removes the organization's publications of a
-// configuration in one statement, which the in-use keys refuse whole
-// (ErrInUse, deleting none) while a group or a collector uses any of them.
-func (s *Postgres) DeleteForConfiguration(ctx context.Context, organizationID, configurationID uuid.UUID) (deleted int, err error) {
-	ctx, end := telemetry.StartDBSpan(ctx, "publications.delete_for_configuration")
-	defer func() { end(inUseIsAnAnswer(err)) }()
-	tag, err := s.pool.Exec(ctx, `
-		delete from opamp_server.publications
-		 where organization_id = $1 and configuration_id = $2`,
-		organizationID, configurationID)
-	if inUse(err) {
-		return 0, ErrInUse
-	}
-	if err != nil {
-		return 0, fmt.Errorf("publications: delete for configuration: %w", err)
-	}
-	return int(tag.RowsAffected()), nil
-}
-
 // Usage reads the configuration's publications, newest first, each with
 // the groups assigned it and the count of collectors pinned to it, in one
 // statement (the two partial indexes on the in-use keys serve both

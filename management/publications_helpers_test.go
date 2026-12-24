@@ -311,10 +311,6 @@ func organizationTarget(organizationID string) string {
 	return "/api/v1/organizations/" + organizationID
 }
 
-func configurationTarget(organizationID, configurationID string) string {
-	return "/api/v1/organizations/" + organizationID + "/configurations/" + configurationID + "/publications"
-}
-
 // call sends one authenticated request through the server's handler.
 func call(s *Server, method, target string, payload []byte, contentType string) *httptest.ResponseRecorder {
 	var request *http.Request
@@ -424,10 +420,6 @@ func (failingStore) List(context.Context, uuid.UUID, uuid.UUID, int, *publicatio
 
 func (failingStore) Delete(context.Context, uuid.UUID, uuid.UUID) (bool, error) {
 	return false, errStoreDown
-}
-
-func (failingStore) DeleteForConfiguration(context.Context, uuid.UUID, uuid.UUID) (int, error) {
-	return 0, errStoreDown
 }
 
 func (failingStore) Usage(context.Context, uuid.UUID, uuid.UUID) ([]publications.Usage, error) {
