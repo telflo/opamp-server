@@ -672,7 +672,8 @@ func (s *Postgres) report(ctx context.Context, u update, history *HistoryWrite) 
 //     After superseded when it is still offered after that, in one update
 //     (a row updated twice in one statement keeps one of the two), each row
 //     only when it changes, with changed_at.
-//   - updated is the collector's update, when the report has parts.
+//   - updated is the collector's update, when the report has parts, from c
+//     (its lock first, in any order of evaluation).
 //
 // The arguments continue u's ($1 organization, $2 fleet, $3 collector).
 func reportStatement(u update, h HistoryWrite) (string, []any, error) {
@@ -745,10 +746,15 @@ func reportStatement(u update, h HistoryWrite) (string, []any, error) {
 	}
 
 	if len(u.sets) > 0 {
+		// From c, so c (and its lock) comes before this command changes the
+		// row, whatever order the statement evaluates its parts in: a lock
+		// taken after it would see this command's own update and skip the
+		// row, dropping the history write.
 		ctes = append(ctes, `updated as (
-	  update opamp_server.collector_instances
+	  update opamp_server.collector_instances t
 	     set `+strings.Join(u.sets, ", ")+`
-	   where organization_id = $1 and fleet_id = $2 and id = $3
+	    from c
+	   where t.organization_id = c.organization_id and t.id = c.id
 	     and (`+strings.Join(u.guards, " or ")+`)
 	  returning 1
 	)`)
