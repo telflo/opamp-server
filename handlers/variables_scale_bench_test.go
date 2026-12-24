@@ -282,6 +282,7 @@ func BenchmarkTenThousandCollectors(b *testing.B) {
 	b.Run("unused value changed", f.unusedValueChanged)
 	b.Run("poll during a change", f.pollDuringAChange)
 	b.Run("fill-in CPU", f.fillInCPU)
+	b.Run("rollback herd", f.rollbackHerd)
 	f.writeResults(b)
 }
 
@@ -296,6 +297,9 @@ type scaleCollector struct {
 	// message reports APPLIED with its bytes (ackBody) as the effective
 	// configuration; nil once reported.
 	ack, ackBody []byte
+	// failNext makes the next message report the pushed configuration
+	// FAILED (no effective configuration) instead of APPLIED.
+	failNext bool
 }
 
 // scaleReplica is one pod: its own pool, stores, caches and guard.
@@ -583,7 +587,12 @@ func (f *scaleFixture) poll(b *testing.B, c *scaleCollector, rec *scalePoll) {
 	defer c.mu.Unlock()
 	c.seq++
 	msg := message(c.uid, c.seq, withoutDescription())
-	if c.ack != nil {
+	if c.ack != nil && c.failNext {
+		c.failNext = false
+		msg.RemoteConfigStatus = &protobufs.RemoteConfigStatus{LastRemoteConfigHash: c.ack,
+			Status: protobufs.RemoteConfigStatuses_RemoteConfigStatuses_FAILED, ErrorMessage: "port 4317 already in use"}
+		rec.followUp = true
+	} else if c.ack != nil {
 		msg.RemoteConfigStatus = &protobufs.RemoteConfigStatus{LastRemoteConfigHash: c.ack,
 			Status: protobufs.RemoteConfigStatuses_RemoteConfigStatuses_APPLIED}
 		msg.EffectiveConfig = &protobufs.EffectiveConfig{ConfigMap: &protobufs.AgentConfigMap{
@@ -1224,6 +1233,96 @@ func (f *scaleFixture) fillInCPU(b *testing.B) {
 			text.name, len(text.yaml), per["cpu_us"], per["wall_us"], per["alloc_bytes"], per["allocs"], rounds)
 	}
 	f.values["fill_in"] = measures
+}
+
+// rollbackHerd is every collector's version-2 push failing at once: the
+// fixture's collectors (each served_success on the published version, v1)
+// are pushed a new publication B, each reports it FAILED, and each of those
+// polls rolls back (reads its target, rebuilds its bytes, pushes them). The
+// polls that report FAILED are timed, then SummariesForFleets with every
+// collector rolled back.
+func (f *scaleFixture) rollbackHerd(b *testing.B) {
+	f.syncAll(b)
+	f.vacuum(b)
+	if s := f.summary(b); s.InSync != scaleCollectors {
+		b.Fatalf("resynchronized: %+v", s)
+	}
+	f.logf(b, "rollback herd: load average %s", loadAverage())
+	now := time.Now().UTC()
+	yamlB := scaleYAML + "\n# publication B\n"
+	publicationB := uuid.New()
+	if result, _, err := publications.NewPostgres(f.d.Runtime).Put(f.ctx, publications.Publication{
+		ID: publicationB, OrganizationID: f.org, ConfigurationID: uuid.New(), ConfigurationName: "edge-gateway-b",
+		VersionID: uuid.New(), VersionNumber: 1, YAML: yamlB, SHA256: sha(yamlB), PublishedAt: now, ReceivedAt: now,
+		Collector: publications.Collector{Distribution: "otelcol-contrib", Version: "0.162.0"},
+	}); err != nil || result != publications.Created {
+		b.Fatalf("publishing B: %v, %v", result, err)
+	}
+	groups := collectorgroups.NewPostgres(f.d.Runtime)
+	for _, id := range f.groupIDs {
+		if _, err := groups.Update(f.ctx, f.org, f.creation.Fleet.ID, id,
+			collectorgroups.Changes{AssignedPublicationID: collectorgroups.SetTo(publicationB)}, now); err != nil {
+			b.Fatalf("assigning B: %v", err)
+		}
+	}
+	// Each collector's poll pushes B.
+	pushes := 0
+	for _, p := range f.pollEach(b, func(c *scaleCollector, record func(*scalePoll)) {
+		rec := &scalePoll{}
+		f.poll(b, c, rec)
+		record(rec)
+	}) {
+		if p.status != http.StatusOK {
+			b.Fatalf("a poll answered %d", p.status)
+		}
+		if p.pushed {
+			pushes++
+		}
+	}
+	// Each reports B FAILED: the poll rolls back and pushes v1's bytes.
+	reports, errs, _ := f.counters()
+	start := time.Now()
+	failed := f.pollEach(b, func(c *scaleCollector, record func(*scalePoll)) {
+		c.mu.Lock()
+		c.failNext = true
+		c.mu.Unlock()
+		rec := &scalePoll{}
+		f.poll(b, c, rec)
+		record(rec)
+	})
+	elapsed := time.Since(start)
+	r2, e2, _ := f.counters()
+	var latencies []time.Duration
+	rolledPushes := 0
+	for _, p := range failed {
+		if p.status != http.StatusOK {
+			b.Fatalf("a FAILED report answered %d", p.status)
+		}
+		latencies = append(latencies, p.latency)
+		if p.pushed {
+			rolledPushes++
+		}
+	}
+	f.table(b, "rollback herd: polls reporting FAILED (each rolls back)", latencies)
+	rolled := f.summary(b)
+	f.logf(b, "rollback herd: %d pushes of B; %d FAILED reports in %.2f s (%d answered with a push), %d Report writes, %d error rows; then %d Rolled back, %d In sync, %d Failed, %d Pending",
+		pushes, len(failed), elapsed.Seconds(), rolledPushes, r2-reports, e2-errs, rolled.RolledBack, rolled.InSync, rolled.Failed, rolled.Pending)
+	var summaries []time.Duration
+	for range scaleRepeats {
+		t0 := time.Now()
+		if _, err := f.collectorsStore.SummariesForFleets(f.ctx, f.org, []uuid.UUID{f.creation.Fleet.ID}, time.Now()); err != nil {
+			b.Fatal(err)
+		}
+		summaries = append(summaries, time.Since(t0))
+	}
+	f.table(b, "rollback herd: SummariesForFleets with every collector rolled back", summaries)
+	f.values["rollback_herd"] = map[string]int64{"pushes_of_b": int64(pushes), "failed_reports": int64(len(failed)),
+		"rolled_back_pushes": int64(rolledPushes), "report_writes": r2 - reports, "error_rows": e2 - errs,
+		"rolled_back": int64(rolled.RolledBack), "in_sync": int64(rolled.InSync), "failed": int64(rolled.Failed)}
+	if pushes != scaleCollectors || rolledPushes != scaleCollectors || rolled.RolledBack != scaleCollectors {
+		b.Errorf("the herd: %d pushes of B, %d rollbacks pushed, %d Rolled back; want %d of each",
+			pushes, rolledPushes, rolled.RolledBack, scaleCollectors)
+	}
 }
 
 // Reporting.
