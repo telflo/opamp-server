@@ -971,34 +971,7 @@ func (s *Postgres) Cleanup(ctx context.Context, cutoff time.Time) (result Cleanu
 				          where reported_at < $1
 				          limit $2))`,
 				cutoff, CleanupBatchSize)
-			if err != nil {
-				return 0, err
-			}
-			errorsDeleted := tag.RowsAffected()
-			// Each collector's rows past its newest HistoryKept, but its
-			// newest served_success: the rollback target survives.
-			tag, err = tx.Exec(ctx, `
-				delete from opamp_server.config_hist h
-				 using (select organization_id, collector_instance_id, version
-				          from (select organization_id, collector_instance_id, version,
-				                       row_number() over w as n,
-				                       max(version) filter (where status = 'served_success') over w2 as success
-				                  from opamp_server.config_hist
-				                window w as (partition by organization_id, collector_instance_id order by version desc),
-				                       w2 as (partition by organization_id, collector_instance_id)) ranked
-				         where n > $1 and version is distinct from success
-				         limit $2) doomed
-				 where h.organization_id = doomed.organization_id
-				   and h.collector_instance_id = doomed.collector_instance_id
-				   and h.version = doomed.version`,
-				HistoryKept, CleanupBatchSize)
-			if err != nil {
-				return 0, err
-			}
-			// Under the batch size in all means neither kind filled its
-			// batch, so none is left; a total over it may cost one more,
-			// empty, round.
-			return errorsDeleted + tag.RowsAffected(), nil
+			return tag.RowsAffected(), err
 		})
 		if err != nil {
 			return result, err
@@ -1011,6 +984,66 @@ func (s *Postgres) Cleanup(ctx context.Context, cutoff time.Time) (result Cleanu
 		if deleted < CleanupBatchSize {
 			break
 		}
+	}
+	// Each collector's history rows past its newest HistoryKept, but its
+	// newest served_success (the rollback target survives). The window runs
+	// in the primary key's order, so a batch reads the index from the
+	// cursor (the last collector the previous batch deleted from; its
+	// deleted rows are gone, so it is read again for any left) until it has
+	// found a batch of doomed rows: one pass over the history per run, not
+	// one per batch, and a run with nothing to trim reads the key index
+	// once.
+	var cursorOrg, cursorCollector uuid.UUID
+	for {
+		var lastOrg, lastCollector *uuid.UUID
+		held, deleted, err := locked(func(tx pgx.Tx) (int64, error) {
+			var n int64
+			err := tx.QueryRow(ctx, `
+				with doomed as (
+				  select organization_id, collector_instance_id, version
+				    from (select organization_id, collector_instance_id, version,
+				                 count(*) over p - row_number() over p as newer,
+				                 max(version) filter (where status = 'served_success') over p as success
+				            from opamp_server.config_hist
+				           where (organization_id, collector_instance_id) >= ($1, $2)
+				          window p as (partition by organization_id, collector_instance_id
+				                       order by version
+				                       rows between unbounded preceding and unbounded following)) ranked
+				   where newer >= $3 and version is distinct from success
+				   order by organization_id, collector_instance_id, version
+				   limit $4
+				), deleted as (
+				  delete from opamp_server.config_hist h
+				   using doomed d
+				   where h.organization_id = d.organization_id
+				     and h.collector_instance_id = d.collector_instance_id
+				     and h.version = d.version
+				  returning h.organization_id, h.collector_instance_id
+				), last as (
+				  select organization_id, collector_instance_id
+				    from deleted
+				   order by organization_id desc, collector_instance_id desc
+				   limit 1
+				)
+				select (select count(*) from deleted),
+				       (select organization_id from last), (select collector_instance_id from last)`,
+				cursorOrg, cursorCollector, HistoryKept, CleanupBatchSize).Scan(&n, &lastOrg, &lastCollector)
+			return n, err
+		})
+		if err != nil {
+			return result, err
+		}
+		if !held {
+			return result, nil
+		}
+		result.Deleted += int(deleted)
+		// A short batch means the index was read to its end; a full one has
+		// a last collector, and the cursor moves to it (never back), so the
+		// loop ends.
+		if deleted < CleanupBatchSize || lastOrg == nil {
+			break
+		}
+		cursorOrg, cursorCollector = *lastOrg, *lastCollector
 	}
 	// The recipes no history row of their organization points to: one
 	// set-based anti-join for the whole run (config_hist has no index on the

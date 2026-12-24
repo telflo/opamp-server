@@ -864,6 +864,64 @@ func TestCleanupKeepsTenRowsAndTheNewestSuccess(t *testing.T) {
 	})
 }
 
+// Cleanup trims a history needing several batches, ends, and applies the
+// keep rule per collector: the newest success inside the newest ten leaves
+// the older success to go; a collector with no success is trimmed to ten;
+// an older success beyond the ten stays when it is the newest.
+func TestCleanupTrimsAHistoryOfSeveralBatches(t *testing.T) {
+	Each(t, testDatabase, func(t *testing.T, s *Stores) {
+		fleet := s.CreateFleet(t, OrgA, "edge-prod", fleets.TypeServer)
+		long := enroll(t, s, fleet, "long", Now)
+		none := enroll(t, s, fleet, "none", Now)
+		other := enroll(t, s, s.CreateFleet(t, OrgB, "globex", fleets.TypeServer), "globex-01", Now)
+		fill := func(c collectors.Collector, n int, successes ...int) {
+			t.Helper()
+			if _, err := s.Databases.Owner.Exec(ctx, `
+				insert into opamp_server.config_hist (organization_id, collector_instance_id, version, config_hash,
+				  status, created_at, changed_at)
+				select $1, $2, v, $3, case when v = any ($5) then 'served_success' else 'rolled_back' end, $4, $4
+				  from generate_series(1, $6::int) v`,
+				c.OrganizationID, c.ID, sumOf("x"), Now, successes, n); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Two full batches and more: 2090 doomed, the successes at 5 and
+		// 2095 (inside the newest ten): only 2095 is kept besides the ten.
+		fill(long, 2100, 5, 2095)
+		fill(none, 12)
+		fill(other, 1050, 7) // 1039 doomed; 7 is the newest success, beyond the ten
+
+		result, err := s.Collectors.Cleanup(ctx, Now)
+		if want := 2090 + 2 + 1039; err != nil || !result.Held || result.Deleted != want {
+			t.Fatalf("Cleanup = %+v, %v; want %d deleted", result, err, want)
+		}
+		versions := func(c collectors.Collector) (got []int) {
+			for _, h := range history(t, s, c) {
+				got = append(got, h.Version)
+			}
+			return got
+		}
+		seq := func(from, to int) (got []int) {
+			for v := from; v <= to; v++ {
+				got = append(got, v)
+			}
+			return got
+		}
+		if got, want := versions(long), seq(2091, 2100); !reflect.DeepEqual(got, want) {
+			t.Fatalf("long keeps %v, want %v", got, want)
+		}
+		if got, want := versions(none), seq(3, 12); !reflect.DeepEqual(got, want) {
+			t.Fatalf("none keeps %v, want %v", got, want)
+		}
+		if got, want := versions(other), append([]int{7}, seq(1041, 1050)...); !reflect.DeepEqual(got, want) {
+			t.Fatalf("other keeps %v, want %v", got, want)
+		}
+		if result, err := s.Collectors.Cleanup(ctx, Now); err != nil || result.Deleted != 0 {
+			t.Fatalf("a second Cleanup = %+v, %v; want nothing", result, err)
+		}
+	})
+}
+
 // A Cleanup whose context has ended fails, holding no lock, and deletes
 // nothing: the next run deletes what it didn't.
 func TestACleanupOnAnEndedContextFailsAndDeletesNothing(t *testing.T) {

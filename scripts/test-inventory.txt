@@ -754,3 +754,4 @@ github.com/telflo/opamp-server/tokens TestMintAndReadRoundTrip
 github.com/telflo/opamp-server/tokens TestNewKeyringFromBytesWipesTheSettings
 github.com/telflo/opamp-server/tokens TestNewKeyringRefusesAnEmptyKey
 github.com/telflo/opamp-server/store/collectors TestCleanupKeepsTenRowsAndTheNewestSuccess
+github.com/telflo/opamp-server/store/collectors TestCleanupTrimsAHistoryOfSeveralBatches
