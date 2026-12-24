@@ -453,10 +453,13 @@ github.com/telflo/opamp-server/store/collectors TestACleanupOnAnEndedContextFail
 github.com/telflo/opamp-server/store/collectors TestACursorRoundTripsAndNothingElseParses
 github.com/telflo/opamp-server/store/collectors TestADeleteRefusedForADeadlockRunsAgain
 github.com/telflo/opamp-server/store/collectors TestAFleetsDeleteRacingAPollThatChangesTheTokenFinishes
+github.com/telflo/opamp-server/store/collectors TestAHistoryConflictStillWritesTheReport
 github.com/telflo/opamp-server/store/collectors TestAMoveBetweenGroupsOfDifferentVariableGroupsStampsTheCollector
+github.com/telflo/opamp-server/store/collectors TestANewVersionSupersedesAnOfferedLatestRow
 github.com/telflo/opamp-server/store/collectors TestAPinNamingAnUndefinedVariableIsRefused
 github.com/telflo/opamp-server/store/collectors TestAPinsVariableGroupIsIndependentOfItsPublishedVersion
 github.com/telflo/opamp-server/store/collectors TestAReconcileSetsServedAtOnlyWhenItWasNeverSet
+github.com/telflo/opamp-server/store/collectors TestARetryRacingAnInsertOfItsVersionRunsAgain
 github.com/telflo/opamp-server/store/collectors TestATakenNameIsRefusedWithoutAUniqueViolation
 github.com/telflo/opamp-server/store/collectors TestATokenChangeNeverMovesLastSeenBack
 github.com/telflo/opamp-server/store/collectors TestAVariableDeleteRacingAnAssignmentNeverLeavesAnUndefinedName
@@ -477,6 +480,7 @@ github.com/telflo/opamp-server/store/collectors TestEnrollCountsTheCapAndADelete
 github.com/telflo/opamp-server/store/collectors TestEnrollNamesTheGroupAndFallsBackToAPetname
 github.com/telflo/opamp-server/store/collectors TestEnrollRefusesAForeignGroupAnotherFleetsCollectorAndForeignIDs
 github.com/telflo/opamp-server/store/collectors TestEnrollStoresTheCollectorInTheDefaultGroupWithItsName
+github.com/telflo/opamp-server/store/collectors TestHistoryTimesKeepMicroseconds
 github.com/telflo/opamp-server/store/collectors TestListAfterACursorForAFleetNotHeldIsEmptyOnBothStores
 github.com/telflo/opamp-server/store/collectors TestListSortsPagesSearchesAndFilters
 github.com/telflo/opamp-server/store/collectors TestLivenessAtTheLaddersEdges
@@ -484,12 +488,17 @@ github.com/telflo/opamp-server/store/collectors TestMoveRacingAGroupsDeleteDoesN
 github.com/telflo/opamp-server/store/collectors TestNoWriteUpgradesItsOrganizationLock
 github.com/telflo/opamp-server/store/collectors TestPollAnswersTheRevisionAndBothBindingsInOneStatement
 github.com/telflo/opamp-server/store/collectors TestPollAnswersTheRowBeforeItsHeartbeatAndCoalescesIt
+github.com/telflo/opamp-server/store/collectors TestPollReadsTheLatestHistoryRow
 github.com/telflo/opamp-server/store/collectors TestPollResolvesThePinElseTheGroupsPublishedVersion
 github.com/telflo/opamp-server/store/collectors TestRecordErrorKeepsTheNewestHundredAndListErrorsPagesThem
 github.com/telflo/opamp-server/store/collectors TestRecordErrorOncePerHashWritesOneRowPerHash
 github.com/telflo/opamp-server/store/collectors TestRenameMovePinAndDelete
+github.com/telflo/opamp-server/store/collectors TestReportInsertsTheNextVersionWithItsRecipe
+github.com/telflo/opamp-server/store/collectors TestReportRefusesAnInvalidHistoryWrite
 github.com/telflo/opamp-server/store/collectors TestReportRefusesWhatTheTableRefusesAndForeignRows
+github.com/telflo/opamp-server/store/collectors TestReportSetsStatusAndPushedAtOnTheNamedVersion
 github.com/telflo/opamp-server/store/collectors TestReportWritesOnlyWhatChanged
+github.com/telflo/opamp-server/store/collectors TestRetryInsertsTheLatestHashAsOffered
 github.com/telflo/opamp-server/store/collectors TestSummariesCountAKnownFixture
 github.com/telflo/opamp-server/store/collectors TestSyncAGroupsVariableGroupChangedReadsPending
 github.com/telflo/opamp-server/store/collectors TestSyncAMoveAfterAnUnpolledBindingChangeReadsPending
@@ -509,6 +518,7 @@ github.com/telflo/opamp-server/store/collectors TestSyncAnUnusedValueChangedStay
 github.com/telflo/opamp-server/store/collectors TestSyncComesFromHashesInItsOrder
 github.com/telflo/opamp-server/store/collectors TestSyncThreeLevelsAPinsOverrideHidesTheOrganizationsChange
 github.com/telflo/opamp-server/store/collectors TestTheMarkerIsWrittenOnlyWhenItDiffers
+github.com/telflo/opamp-server/store/collectors TestTheRollbackTargetIsTheNewestServedSuccessBeforeWithARecipe
 github.com/telflo/opamp-server/store/collectors TestTheWantedStampIsTheSameFromEverySource
 github.com/telflo/opamp-server/store/collectors TestTwoCleanupsAtOnceOneDeletesTheOtherDoesNotHoldTheLock
 github.com/telflo/opamp-server/store/collectors TestTwoRenamesToOneFreeNameAtOnceAreOneRenameAndOneTaken

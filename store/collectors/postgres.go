@@ -19,9 +19,10 @@ import (
 	"github.com/telflo/opamp-server/telemetry"
 )
 
-// Postgres is the Store `serve` uses, on opamp_server.collector_instances
-// and collector_errors (reading organizations, fleets, collector_groups and
-// publications), as telflo_opamp_server with its grants. Every
+// Postgres is the Store `serve` uses, on opamp_server.collector_instances,
+// collector_errors, config_hist and rendered_configs (reading
+// organizations, fleets, collector_groups and publications), as
+// telflo_opamp_server with its grants. Every
 // statement names the schema, and every query filters on organization_id
 // first, but Cleanup's, which runs across organizations by its nature.
 //
@@ -48,7 +49,8 @@ import (
 // fleet's, so each queues behind them, or they behind it, and never
 // deadlocks with them. Poll and Report are single statements that lock the
 // collector's row and then key-share what a changed key names (a token, a
-// published version). An organization's or a fleet's delete locks its
+// published version); Report's history write locks the collector's row
+// before its config_hist rows, as a delete's cascade does. An organization's or a fleet's delete locks its
 // collectors (in id order) before its cascade deletes any of those, so it
 // waits for a poll or a report, or they for it; one racing a published
 // version's delete may still be refused 40P01, which the agent side answers
@@ -90,18 +92,21 @@ var _ Store = (*Postgres)(nil)
 
 // The constraints whose refusals are answers, and their SQLSTATEs.
 const (
-	nameUniqueKey            = "uq_collector_instances_organization_id_name"
-	groupForeignKey          = "fk_collector_instances_collector_group"
-	fleetForeignKey          = "fk_collector_instances_fleet"
-	tokenForeignKey          = "fk_collector_instances_enrollment_token"
-	pinnedPublicationKey     = "fk_collector_instances_pinned_publication"
-	servedPublicationKey     = "fk_collector_instances_served_publication"
-	pinnedVariableGroupKey   = "fk_collector_instances_pinned_variable_group"
-	errorCollectorForeignKey = "fk_collector_errors_collector_instance"
-	attributesCheck          = "ck_collector_instances_reported_attributes_bounded"
-	foreignKeyViolation      = "23503"
-	uniqueViolation          = "23505"
-	checkViolation           = "23514"
+	nameUniqueKey              = "uq_collector_instances_organization_id_name"
+	groupForeignKey            = "fk_collector_instances_collector_group"
+	fleetForeignKey            = "fk_collector_instances_fleet"
+	tokenForeignKey            = "fk_collector_instances_enrollment_token"
+	pinnedPublicationKey       = "fk_collector_instances_pinned_publication"
+	servedPublicationKey       = "fk_collector_instances_served_publication"
+	pinnedVariableGroupKey     = "fk_collector_instances_pinned_variable_group"
+	errorCollectorForeignKey   = "fk_collector_errors_collector_instance"
+	attributesCheck            = "ck_collector_instances_reported_attributes_bounded"
+	historyPrimaryKey          = "config_hist_pkey"
+	historyCollectorForeignKey = "fk_config_hist_collector_instance"
+	recipePublicationKey       = "fk_rendered_configs_publication"
+	foreignKeyViolation        = "23503"
+	uniqueViolation            = "23505"
+	checkViolation             = "23514"
 )
 
 // How many names Enroll tries: petnames of two words, then of three.
@@ -438,7 +443,9 @@ func (s *Postgres) enroll(ctx context.Context, tx pgx.Tx, e Enrollment, desired 
 // a replica whose clock is behind keeps the later time). The resolution
 // answers the SHA-256, never the YAML (not detoasted), and the group's
 // variable group; the organization's row answers its counter and its
-// generation (the variables cache's key), all in the same one statement.
+// generation (the variables cache's key), and the collector's newest
+// config_hist row (by the primary key, backwards: one index seek), all in
+// the same one statement.
 //
 //	$1 organization, $2 instance uid, $3 token, $4 the token's fleet,
 //	$5 now, $6 now less HeartbeatCoalesce
@@ -457,9 +464,17 @@ var pollStatement = `
 	)
 	select ` + selectList("b", false) + `,
 	       exists (select 1 from touched),` + resolutionColumns("b") + `,
-	       o.variables_revision, o.generation
+	       o.variables_revision, o.generation,
+	       h.version, h.config_hash, h.status, h.pushed_at
 	  from before b
-	  join opamp_server.organizations o on o.id = b.organization_id` + resolutionJoins("b")
+	  join opamp_server.organizations o on o.id = b.organization_id` + resolutionJoins("b") + `
+	  left join lateral (
+	    select x.version, x.config_hash, x.status, x.pushed_at
+	      from opamp_server.config_hist x
+	     where x.organization_id = b.organization_id and x.collector_instance_id = b.id
+	     order by x.version desc
+	     limit 1
+	  ) h on true`
 
 // Poll runs pollStatement.
 func (s *Postgres) Poll(ctx context.Context, p PollRequest) (r PollResult, err error) {
@@ -473,12 +488,13 @@ func (s *Postgres) Poll(ctx context.Context, p PollRequest) (r PollResult, err e
 	}
 	r, err = pgx.CollectExactlyOneRow(rows, func(row pgx.CollectableRow) (PollResult, error) {
 		var r PollResult
-		resolution := resolutionScan{}
-		c, err := scanCollector(row, append(append([]any{&r.Touched}, resolution.dest()...), &r.VariablesRevision, &r.OrganizationGeneration)...)
+		resolution, latest := resolutionScan{}, latestScan{}
+		dest := append(append([]any{&r.Touched}, resolution.dest()...), &r.VariablesRevision, &r.OrganizationGeneration)
+		c, err := scanCollector(row, append(dest, latest.dest()...)...)
 		if err != nil {
 			return PollResult{}, err
 		}
-		r.Found, r.Collector, r.Resolution = true, c, resolution.result()
+		r.Found, r.Collector, r.Resolution, r.Latest = true, c, resolution.result(), latest.result()
 		return r, nil
 	})
 	switch {
@@ -578,27 +594,171 @@ func (s *Postgres) Report(ctx context.Context, r Report) (written bool, err erro
 		// still writes nothing.
 		u.set("served_variables_stamp", "bigint", *r.VariablesStamp)
 	}
-	if len(u.sets) == 0 {
+	history := r.History
+	if history != nil && history.empty() {
+		history = nil
+	}
+	if len(u.sets) == 0 && history == nil {
 		return false, nil
 	}
 
 	ctx, end := telemetry.StartDBSpan(ctx, "collectors.report")
 	defer func() { end(answerOrFailure(err)) }()
-	tag, err := s.pool.Exec(ctx, `
-		update opamp_server.collector_instances
-		   set `+strings.Join(u.sets, ", ")+`
-		 where organization_id = $1 and fleet_id = $2 and id = $3
-		   and (`+strings.Join(u.guards, " or ")+`)`,
-		u.args...)
+	written, err = s.report(ctx, u, history)
+	if errors.Is(err, ErrHistoryConflict) {
+		// Another writer took the version: the report again without its
+		// history write, so the status report is kept, and the conflict
+		// answered (the caller decides again on its next poll).
+		written = false
+		if len(u.sets) > 0 {
+			if written, err = s.report(ctx, u, nil); err != nil {
+				return false, err
+			}
+		}
+		return written, ErrHistoryConflict
+	}
+	return written, err
+}
+
+// report runs Report's statement: the update alone without a history
+// write, else reportStatement.
+func (s *Postgres) report(ctx context.Context, u update, history *HistoryWrite) (bool, error) {
+	var (
+		written bool
+		err     error
+	)
+	if history == nil {
+		var tag pgconn.CommandTag
+		tag, err = s.pool.Exec(ctx, `
+			update opamp_server.collector_instances
+			   set `+strings.Join(u.sets, ", ")+`
+			 where organization_id = $1 and fleet_id = $2 and id = $3
+			   and (`+strings.Join(u.guards, " or ")+`)`,
+			u.args...)
+		written = err == nil && tag.RowsAffected() == 1
+	} else {
+		statement, args, buildErr := reportStatement(u, *history)
+		if buildErr != nil {
+			return false, buildErr
+		}
+		err = s.pool.QueryRow(ctx, statement, args...).Scan(&written)
+	}
 	switch {
-	case isViolation(err, foreignKeyViolation, servedPublicationKey):
+	case isViolation(err, uniqueViolation, historyPrimaryKey):
+		return false, ErrHistoryConflict
+	case isViolation(err, foreignKeyViolation, servedPublicationKey),
+		isViolation(err, foreignKeyViolation, recipePublicationKey):
 		return false, ErrPublicationNotFound
 	case isViolation(err, checkViolation, attributesCheck):
 		return false, invalid("reported attributes")
 	case err != nil:
 		return false, fmt.Errorf("collectors: report: %w", err)
 	}
-	return tag.RowsAffected() == 1, nil
+	return written, nil
+}
+
+// reportStatement is Report's one statement with a history write: data-
+// modifying common table expressions, each run once whatever reads it, then
+// a select of whether any wrote.
+//
+//   - c is the fleet's collector, locked `for no key update` before any
+//     history row (as the update locks it, and as a delete's cascade comes
+//     to its rows after it): no such collector, no history write.
+//   - inserted inserts version After+1; a row of that version (another
+//     writer's) is a unique violation on the primary key, the whole
+//     statement undone: ErrHistoryConflict. recipe stores its recipe,
+//     `on conflict do nothing` (one per hash, the first kept).
+//   - changed sets SetStatus and PushedAt on Version, and makes the row
+//     After superseded when it is still offered after that, in one update
+//     (a row updated twice in one statement keeps one of the two), each row
+//     only when it changes, with changed_at.
+//   - updated is the collector's update, when the report has parts.
+//
+// The arguments continue u's ($1 organization, $2 fleet, $3 collector).
+func reportStatement(u update, h HistoryWrite) (string, []any, error) {
+	args := slices.Clone(u.args)
+	param := func(value any, cast string) string {
+		args = append(args, value)
+		return fmt.Sprintf("$%d::%s", len(args), cast)
+	}
+	now := param(historyAt(h.At), "timestamptz")
+	ctes := []string{`c as (
+	  select organization_id, id
+	    from opamp_server.collector_instances
+	   where organization_id = $1 and fleet_id = $2 and id = $3
+	     for no key update
+	)`}
+	var wrote []string
+
+	var after string
+	if i := h.Insert; i != nil {
+		values, err := i.Recipe.encodedValues()
+		if err != nil {
+			return "", nil, invalid("recipe values")
+		}
+		after = param(i.After, "int")
+		hash := param(i.SHA256, "text")
+		ctes = append(ctes, `inserted as (
+	  insert into opamp_server.config_hist
+	    (organization_id, collector_instance_id, version, config_hash, status, pushed_at, created_at, changed_at)
+	  select c.organization_id, c.id, `+after+` + 1, `+hash+`, `+param(string(i.Status), "text")+`,
+	         `+param(historyAtOrNil(i.PushedAt), "timestamptz")+`, `+now+`, `+now+`
+	    from c
+	  returning organization_id
+	)`, `recipe as (
+	  insert into opamp_server.rendered_configs (organization_id, config_hash, publication_id, "values", created_at)
+	  select i.organization_id, `+hash+`, `+param(i.Recipe.PublicationID, "uuid")+`, `+param(values, "jsonb")+`, `+now+`
+	    from inserted i
+	  on conflict (organization_id, config_hash) do nothing
+	)`)
+		wrote = append(wrote, "inserted")
+	}
+
+	status, pushedAt := "h.status", "h.pushed_at"
+	var versions []string
+	if h.SetStatus != nil || h.PushedAt != nil {
+		version := param(h.Version, "int")
+		versions = append(versions, version)
+		if h.SetStatus != nil {
+			status = "case when h.version = " + version + " then " + param(string(*h.SetStatus), "text") + " else h.status end"
+		}
+		if h.PushedAt != nil {
+			pushedAt = "case when h.version = " + version + " then " + param(historyAt(*h.PushedAt), "timestamptz") +
+				" else h.pushed_at end"
+		}
+	}
+	if h.Insert != nil && h.Insert.After >= 1 {
+		versions = append(versions, after)
+		status = "case when h.version = " + after + " and (" + status + ") = 'offered' then 'superseded' else (" + status + ") end"
+	}
+	if len(versions) > 0 {
+		ctes = append(ctes, `changed as (
+	  update opamp_server.config_hist h
+	     set status = `+status+`, pushed_at = `+pushedAt+`, changed_at = `+now+`
+	    from c
+	   where h.organization_id = c.organization_id and h.collector_instance_id = c.id
+	     and h.version in (`+strings.Join(versions, ", ")+`)
+	     and (h.status is distinct from (`+status+`) or h.pushed_at is distinct from (`+pushedAt+`))
+	  returning 1
+	)`)
+		wrote = append(wrote, "changed")
+	}
+
+	if len(u.sets) > 0 {
+		ctes = append(ctes, `updated as (
+	  update opamp_server.collector_instances
+	     set `+strings.Join(u.sets, ", ")+`
+	   where organization_id = $1 and fleet_id = $2 and id = $3
+	     and (`+strings.Join(u.guards, " or ")+`)
+	  returning 1
+	)`)
+		wrote = append(wrote, "updated")
+	}
+	exists := make([]string, len(wrote))
+	for k, name := range wrote {
+		exists[k] = "exists (select 1 from " + name + ")"
+	}
+	return "with " + strings.Join(ctes, ", ") + "\n\tselect " + strings.Join(exists, " or "), args, nil
 }
 
 // RecordError inserts the row and trims the history, in one transaction,

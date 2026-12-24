@@ -53,7 +53,8 @@
 //     before its first lock and never upgraded from a `for key share` (the
 //     lock order on Postgres); a rename takes it `for key share`;
 //   - nothing reads the time: every time is the caller's, from its injected
-//     clock, kept to the millisecond (Precision).
+//     clock, kept to the millisecond (Precision), but the config history's,
+//     kept to the microsecond (HistoryPrecision).
 //
 // No method's error carries an argument's value: a name, a message, an
 // attribute or a YAML never reaches an error, a log line or a span.
@@ -438,6 +439,9 @@ type PollResult struct {
 	// the variables cache's key.
 	VariablesRevision      int64
 	OrganizationGeneration uuid.UUID
+	// Latest is the collector's newest config_hist row, read by the primary
+	// key in the same statement; nil for none.
+	Latest *HistoryRow
 }
 
 // YAMLResult is a configuration's bytes and the SHA-256 stored with them.
@@ -472,6 +476,9 @@ type Report struct {
 	VariablesStamp *int64
 	// FullStateRequestedAt records asking it for its full state.
 	FullStateRequestedAt *time.Time
+	// History writes the collector's config history in the same statement
+	// (see HistoryWrite); a report of only History is written too.
+	History *HistoryWrite
 }
 
 // Served is a delivery.
@@ -767,11 +774,22 @@ type Store interface {
 	// YAML returns what ref names, with its stored SHA-256: a published
 	// version of the organization. ErrNotFound.
 	YAML(ctx context.Context, organizationID uuid.UUID, ref Ref) (YAMLResult, error)
-	// Report writes a poll's parts to the fleet's collector in one update,
-	// and reports whether it wrote (false when nothing changed, or there is
-	// no such collector). ErrPublicationNotFound for a served ref the
-	// organization doesn't hold; ErrInvalid.
+	// Report writes a poll's parts to the fleet's collector in one
+	// statement, its history write included, and reports whether it wrote
+	// (false when nothing changed, or there is no such collector).
+	// ErrPublicationNotFound for a served ref or a recipe's publication the
+	// organization doesn't hold; ErrInvalid; ErrHistoryConflict when another
+	// writer took the history's next version, after writing the report
+	// again without its history write.
 	Report(ctx context.Context, r Report) (bool, error)
+	// RollbackTarget answers the collector's newest served_success history
+	// row before version before whose recipe exists, with its recipe.
+	// ErrNoTarget.
+	RollbackTarget(ctx context.Context, organizationID, collectorID uuid.UUID, before int) (RollbackTarget, error)
+	// Retry inserts version n+1 of the fleet's collector's latest history
+	// row's hash, offered and never pushed, when that row is rolled_back or
+	// failed, at at. ErrNotFound; ErrNotRetryable.
+	Retry(ctx context.Context, organizationID, fleetID, collectorID uuid.UUID, at time.Time) (HistoryRow, error)
 	// RecordError stores an error row for the fleet's collector and trims
 	// its history to its newest MaxErrors, in one transaction; with
 	// OncePerHash, only when its history holds no row of the same hash and
@@ -843,7 +861,8 @@ type Store interface {
 func isAnswer(err error) bool {
 	for _, answer := range []error{ErrNotFound, ErrFleetNotFound, ErrForeignGroup, ErrFleetMismatch,
 		ErrCapReached, ErrTokenNotFound, ErrNameTaken, ErrGroupNotFound, ErrPublicationNotFound,
-		ErrInvalid, ErrInvalidCursor, ErrVariableGroupNotFound, ErrVariablesUndefined} {
+		ErrInvalid, ErrInvalidCursor, ErrVariableGroupNotFound, ErrVariablesUndefined,
+		ErrHistoryConflict, ErrNoTarget, ErrNotRetryable} {
 		if errors.Is(err, answer) {
 			return true
 		}
@@ -989,6 +1008,8 @@ func (r Report) validate() error {
 		return invalid("reported host ip")
 	case r.Reported.Attributes != nil && !validAttributes(r.Reported.Attributes):
 		return invalid("reported attributes")
+	case r.History != nil:
+		return r.History.validate()
 	}
 	return nil
 }

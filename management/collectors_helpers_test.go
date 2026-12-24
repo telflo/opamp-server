@@ -195,3 +195,9 @@ func (failingCollectors) Delete(context.Context, uuid.UUID, uuid.UUID, uuid.UUID
 func (failingCollectors) SummariesForFleets(context.Context, uuid.UUID, []uuid.UUID, time.Time) (map[uuid.UUID]collectors.Summary, error) {
 	return nil, errStoreDown
 }
+func (failingCollectors) RollbackTarget(context.Context, uuid.UUID, uuid.UUID, int) (collectors.RollbackTarget, error) {
+	return collectors.RollbackTarget{}, errStoreDown
+}
+func (failingCollectors) Retry(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, time.Time) (collectors.HistoryRow, error) {
+	return collectors.HistoryRow{}, errStoreDown
+}
