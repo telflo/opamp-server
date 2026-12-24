@@ -67,12 +67,15 @@ func (h *AgentHandler) handOff(ctx context.Context, q *poll) (*protobufs.ServerT
 }
 
 // serve answers a rotate token's poll: what resolves for the collector (its
-// pin, else its group's assigned published version), filled in with its
-// organization variables, is pushed when its rendered SHA-256 differs from
-// what was served, unless the collector already runs those bytes; nothing
-// resolved, it is sent no configuration and asked for its full state at
-// most once every FullStateInterval. A token in its grace (do_refresh) is
-// pushed the fleet's current rotate token as well.
+// pin, else its group's assigned published version) is filled in with its
+// organization variables, and, for an agent that accepts a configuration,
+// what to push and what to record in its config history is decided by the
+// fleet's rollback mode (rollback_poll.go: a new version of those bytes,
+// the latest pushed again, a rollback target, or nothing); the collector
+// already running those bytes, unpushed, has its served pointer moved.
+// Nothing resolved, it is sent no configuration and asked for its full
+// state at most once every FullStateInterval. A token in its grace
+// (do_refresh) is pushed the fleet's current rotate token as well.
 //
 // The served-variables marker is the newest stamp the text was filled in
 // with (orgvariables.WantedStamp): written with a push or a reconcile, and
@@ -141,50 +144,60 @@ func (h *AgentHandler) serve(ctx context.Context, q *poll) (*protobufs.ServerToA
 
 	// Asking for the full state: a collector that has polled before (its
 	// sequence past 1) whose report is missing, or stuck applying or failed
-	// past StuckThreshold; a stuck failed one is re-delivered too, since a
-	// bare ask only makes it repeat its verdict. Both at most once every
-	// FullStateInterval per collector, whichever replica asks
-	// (full_state_requested_at).
+	// past StuckThreshold, at most once every FullStateInterval per
+	// collector, whichever replica asks (full_state_requested_at). A failed
+	// one is no longer re-delivered here: only a history row marked failed
+	// is sent again (telflo-rollback-workflow.drawio #13).
 	due := q.msg.GetSequenceNum() > 1 && fullStateDue(c, q.now)
-	stuckFailed := stuck(c, collectors.StatusFailed, q.now)
-	if due && (c.EffectiveSHA256 == nil || stuck(c, collectors.StatusApplying, q.now) || stuckFailed) {
+	if due && (c.EffectiveSHA256 == nil || stuck(c, collectors.StatusApplying, q.now) || stuck(c, collectors.StatusFailed, q.now)) {
 		answer.Flags |= uint64(protobufs.ServerToAgentFlags_ServerToAgentFlags_ReportFullState)
 		report.FullStateRequestedAt = &q.now
 	}
-	redeliver := due && stuckFailed
 
+	// The config history (rollback_poll.go): read, decide, apply. An agent
+	// that doesn't take a configuration is pushed none, writes no history,
+	// and nothing is recorded served.
 	outcome := outcomeAck
-	switch {
-	case c.ServedSHA256 == nil || *c.ServedSHA256 != renderedSHA || redeliver:
-		if !redeliver && running == renderedSHA {
-			// The collector already runs these bytes (a row deleted and
-			// re-enrolled, or a retarget to identical bytes): move the
-			// served pointer without a delivery.
-			report.Reconciled = &collectors.Reconciled{Ref: *ref, SHA256: renderedSHA, At: reconcileAt(q, o, c), VariablesStamp: wanted}
-			outcome = outcomeReconciled
-			break
+	var d decision
+	if acceptsRemoteConfig(q.msg) {
+		state, err := h.readRollback(ctx, q, found, o, running, renderedSHA, due)
+		if err != nil {
+			return nil, "", err
 		}
-		if !acceptsRemoteConfig(q.msg) {
-			// An agent that doesn't take a configuration is pushed none,
-			// and nothing is recorded served.
-			outcome = outcomeNotAccepted
-			break
+		d = decide(q.p.FleetConfigRollback, state.in)
+		switch d.Push {
+		case pushLatest:
+			// The latest row's bytes, recorded as served now
+			// (telflo-rollback-workflow.drawio #11, #13, #16;
+			// supervisor-rollback-workflow.drawio #9, #16).
+			answer.RemoteConfig = remoteConfig(rendered, sum[:])
+			report.Served = &collectors.Served{Ref: *ref, SHA256: renderedSHA, At: q.now, VariablesStamp: wanted}
+		case pushTarget:
+			// The rollback target's rebuilt bytes; served_* keep pointing at
+			// the latest, so it doesn't read pending
+			// (telflo-rollback-workflow.drawio #6, #13).
+			targetSum := sha256.Sum256([]byte(state.target))
+			answer.RemoteConfig = remoteConfig(state.target, targetSum[:])
 		}
-		// A push, recorded as served now. A re-delivery is a fresh push of
-		// the same bytes, recorded as one, so the collector's next report
-		// is read against it.
-		answer.RemoteConfig = remoteConfig(rendered, sum[:])
-		report.Served = &collectors.Served{Ref: *ref, SHA256: renderedSHA, At: q.now, VariablesStamp: wanted}
-		outcome = outcomePushed
-		if redeliver {
-			outcome = outcomeRedelivered
+		if d.FullState {
+			answer.Flags |= uint64(protobufs.ServerToAgentFlags_ServerToAgentFlags_ReportFullState)
+			report.FullStateRequestedAt = &q.now
 		}
-	case running == renderedSHA && (c.Served == nil || *c.Served != *ref):
-		// Served these bytes already, under another published version (an
-		// identical copy retargeted): the pointer follows, the served time
-		// stays.
+		report.History = historyWrite(d, state.in.Latest, q.now, renderedSHA, ref.ID, names, resolved.Values)
+		outcome = decisionOutcome(d, state.in.Latest)
+	} else if c.ServedSHA256 == nil || *c.ServedSHA256 != renderedSHA {
+		outcome = outcomeNotAccepted
+	}
+	if d.Push == pushNone && running == renderedSHA && (c.Served == nil || *c.Served != *ref ||
+		c.ServedSHA256 == nil || *c.ServedSHA256 != renderedSHA) {
+		// The collector already runs these bytes (the upgrade's version 1,
+		// a row deleted and re-enrolled, or a retarget to identical bytes):
+		// the served pointer moves without a delivery, served_at kept when
+		// set.
 		report.Reconciled = &collectors.Reconciled{Ref: *ref, SHA256: renderedSHA, At: reconcileAt(q, o, c), VariablesStamp: wanted}
-		outcome = outcomeReconciled
+		if outcome == outcomeAck || outcome == outcomeNotAccepted {
+			outcome = outcomeReconciled
+		}
 	}
 	if report.Served == nil && report.Reconciled == nil && c.Served != nil && *c.Served == *ref &&
 		c.ServedSHA256 != nil && *c.ServedSHA256 == renderedSHA && stampOf(c.ServedVariablesStamp) != wanted {
@@ -194,7 +207,15 @@ func (h *AgentHandler) serve(ctx context.Context, q *poll) (*protobufs.ServerToA
 		// nothing it uses): the marker moves without a push.
 		report.VariablesStamp = &wanted
 	}
-	if err := h.write(ctx, q, c, o, report); err != nil {
+	err = h.write(ctx, q, c, o, report)
+	if errors.Is(err, collectors.ErrHistoryConflict) {
+		// Another writer took the history's next version (a retry, another
+		// replica's poll): the report was written without the history
+		// write; nothing is pushed, and the next poll decides again.
+		answer.RemoteConfig = nil
+		return answer, outcomeHistoryConflict, nil
+	}
+	if err != nil {
 		return nil, "", err
 	}
 	return answer, outcome, nil
@@ -401,9 +422,11 @@ func (h *AgentHandler) pushRotateToken(ctx context.Context, q *poll, answer *pro
 }
 
 // write records what the poll learned: the error row of a failure, then the
-// one Report, which writes nothing when every part is as stored, and isn't
-// called when the poll has no part to write. The error row goes first: a
-// Report failing after it is retried, and a row twice beats a row lost.
+// one Report (its history write included), which writes nothing when every
+// part is as stored, and isn't called when the poll has no part to write;
+// collectors.ErrHistoryConflict comes after the report was written without
+// its history write. The error row goes first: a Report failing after it
+// is retried, and a row twice beats a row lost.
 func (h *AgentHandler) write(ctx context.Context, q *poll, c collectors.Collector, o observed, report collectors.Report) error {
 	if o.failure != nil {
 		err := h.collectors.RecordError(ctx, q.p.OrganizationID, q.p.FleetID, c.ID, *o.failure)
@@ -414,7 +437,7 @@ func (h *AgentHandler) write(ctx context.Context, q *poll, c collectors.Collecto
 	report.OrganizationID, report.FleetID, report.CollectorID = q.p.OrganizationID, q.p.FleetID, c.ID
 	report.Reported, report.Effective = o.reported, o.effective
 	if report.Served == nil && report.Reconciled == nil && report.Effective == nil && report.VariablesStamp == nil &&
-		report.FullStateRequestedAt == nil && reportedEmpty(report.Reported) {
+		report.FullStateRequestedAt == nil && report.History == nil && reportedEmpty(report.Reported) {
 		return nil
 	}
 	_, err := h.collectors.Report(ctx, report)

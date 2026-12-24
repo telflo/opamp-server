@@ -138,6 +138,8 @@ func TestTheCollectorGuardRefusesPastItsBurst(t *testing.T) {
 // A rotate token's collector is served its group's assigned version as one
 // otelcol.yml, its hash the SHA-256 of its bytes, recorded as served; its
 // APPLIED report of that hash reads in sync; the next poll pushes nothing.
+// With the config history: the push is version 1, offered, and the APPLIED
+// marks it served_success (telflo-rollback-workflow.drawio #11, #8).
 func TestAGroupsAssignedVersionIsPushedThenAppliedReadsInSync(t *testing.T) {
 	x := newHarness(t, testStores(t))
 	c, pub := assigned(x, gatewayYAML)
@@ -156,6 +158,7 @@ func TestAGroupsAssignedVersionIsPushedThenAppliedReadsInSync(t *testing.T) {
 	if l.Sync() != collectors.Pending {
 		t.Fatalf("sync before a report: %s; want pending", l.Sync())
 	}
+	x.wantHistory("pushed", c, uid, gatewayYAML, collectors.HistoryOffered)
 
 	x.clock.Advance(5 * time.Second)
 	answer = x.ok(rotate(c), message(uid, 2, withStatus(gatewayYAML, protobufs.RemoteConfigStatuses_RemoteConfigStatuses_APPLIED, "")))
@@ -166,13 +169,16 @@ func TestAGroupsAssignedVersionIsPushedThenAppliedReadsInSync(t *testing.T) {
 	if l.Sync() != collectors.InSync || *l.EffectiveSHA256 != sha(gatewayYAML) {
 		t.Fatalf("after APPLIED: sync %s; want in_sync (%+v)", l.Sync(), l.Collector)
 	}
+	x.wantHistory("applied", c, uid, gatewayYAML, collectors.HistoryServedSuccess)
 	if again := x.ok(rotate(c), message(uid, 3)); again.GetRemoteConfig() != nil || fullState(again) {
 		t.Fatalf("a steady poll was pushed or asked: %v", again)
 	}
 }
 
 // A pinned published version wins over the group's assignment; unpinning
-// lets the group's apply again.
+// lets the group's apply again. With the config history: each is a new
+// version, and one pushed but never answered becomes superseded when the
+// next is inserted.
 func TestAPinWinsOverTheGroupsAssignment(t *testing.T) {
 	x := newHarness(t, testStores(t))
 	c, _ := assigned(x, gatewayYAML)
@@ -190,11 +196,16 @@ func TestAPinWinsOverTheGroupsAssignment(t *testing.T) {
 	if got := pushed(t, x.ok(rotate(c), message(uid, 3))); got != gatewayYAML {
 		t.Fatalf("unpinned: pushed %q; want the group's version again", got)
 	}
+	x.wantHistory("unpinned", c, uid, gatewayYAML, collectors.HistorySuperseded, canary, collectors.HistorySuperseded,
+		gatewayYAML, collectors.HistoryOffered)
 }
 
 // The bytes-match reconcile: a collector already running what resolves (its
 // row deleted and re-enrolled) isn't pushed; the served pointer moves,
-// served_at at or before its report, and it reads in sync.
+// served_at at or before its report, and it reads in sync. With the config
+// history this is the upgrade's rule: a collector with no rows reporting
+// APPLIED for what resolves gets version 1 served_success, never pushed
+// (telflo-rollback-workflow.drawio #11).
 func TestBytesAlreadyRunningAreReconciledNotPushed(t *testing.T) {
 	x := newHarness(t, testStores(t))
 	c, pub := assigned(x, gatewayYAML)
@@ -210,12 +221,18 @@ func TestBytesAlreadyRunningAreReconciledNotPushed(t *testing.T) {
 	if l.Sync() != collectors.InSync {
 		t.Fatalf("sync %s; want in_sync", l.Sync())
 	}
+	x.wantHistory("reconciled", c, uid, gatewayYAML, collectors.HistoryServedSuccess)
+	if h := x.history(c, uid); h[0].PushedAt != nil {
+		t.Fatalf("a reconciled row reads pushed")
+	}
 }
 
 // An identical retarget: retargeted to another published version of
 // identical bytes, the served pointer follows without a push and served_at
 // stays. Until that poll it reads pending (the served published version
-// isn't the resolved one).
+// isn't the resolved one). With the config history: identical bytes are
+// the same hash, so no new version; the APPLIED marks version 1
+// served_success.
 func TestAnIdenticalRetargetMovesTheServedPointerOnly(t *testing.T) {
 	x := newHarness(t, testStores(t))
 	c, _ := assigned(x, gatewayYAML)
@@ -237,6 +254,7 @@ func TestAnIdenticalRetargetMovesTheServedPointerOnly(t *testing.T) {
 	if l.Served == nil || l.Served.ID != copyOf || !l.ServedAt.Equal(servedAt) || l.Sync() != collectors.InSync {
 		t.Fatalf("after the retarget: %+v sync %s", l.Collector, l.Sync())
 	}
+	x.wantHistory("retargeted", c, uid, gatewayYAML, collectors.HistoryServedSuccess)
 }
 
 // A FAILED report records the effective status and an error row with its
@@ -265,7 +283,11 @@ func TestAFailedReportRecordsAnErrorRow(t *testing.T) {
 // The health gate: APPLIED with an unhealthy Health carrying a last_error
 // is failed with that error; healthy, an unhealthy one without an error
 // (the supervisor before it starts the collector), or no Health at all, is
-// applied.
+// applied. With the config history, the report now comes a second after
+// the push (a status of the push's own poll doesn't count for it), and the
+// gate decides the row: failed, with nothing to roll back to, marks version
+// 1 failed (telflo-rollback-workflow.drawio #6); applied marks it
+// served_success.
 func TestTheHealthGateOnAnAppliedReport(t *testing.T) {
 	crash := "Agent process PID=4409 exited unexpectedly, exit code=1.\nError: cannot start pipelines: lookup <VM_IP>: no such host"
 	cases := []struct {
@@ -273,11 +295,12 @@ func TestTheHealthGateOnAnAppliedReport(t *testing.T) {
 		health msgOption
 		want   collectors.EffectiveStatus
 		errs   int
+		row    collectors.HistoryStatus
 	}{
-		{"unhealthy with an error", withHealth(false, crash), collectors.StatusFailed, 1},
-		{"healthy", withHealth(true, ""), collectors.StatusApplied, 0},
-		{"unhealthy before the collector starts", withHealth(false, ""), collectors.StatusApplied, 0},
-		{"no health", func(*protobufs.AgentToServer) {}, collectors.StatusApplied, 0},
+		{"unhealthy with an error", withHealth(false, crash), collectors.StatusFailed, 1, collectors.HistoryFailed},
+		{"healthy", withHealth(true, ""), collectors.StatusApplied, 0, collectors.HistoryServedSuccess},
+		{"unhealthy before the collector starts", withHealth(false, ""), collectors.StatusApplied, 0, collectors.HistoryServedSuccess},
+		{"no health", func(*protobufs.AgentToServer) {}, collectors.StatusApplied, 0, collectors.HistoryServedSuccess},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -285,7 +308,9 @@ func TestTheHealthGateOnAnAppliedReport(t *testing.T) {
 			c, _ := assigned(x, gatewayYAML)
 			uid := uuid.New()
 			x.ok(rotate(c), message(uid, 1))
+			x.clock.Advance(time.Second)
 			x.ok(rotate(c), message(uid, 2, withStatus(gatewayYAML, protobufs.RemoteConfigStatuses_RemoteConfigStatuses_APPLIED, ""), tc.health))
+			x.wantHistory(tc.name, c, uid, gatewayYAML, tc.row)
 			l := x.collector(c, uid)
 			if *l.EffectiveStatus != tc.want {
 				t.Fatalf("status %s; want %s", *l.EffectiveStatus, tc.want)
@@ -329,37 +354,43 @@ func TestMapRemoteConfigStatusMapsTheThreeReportedStatusesAndIgnoresTheRest(t *t
 	}
 }
 
-// failedFor is a fleet whose collector was served gatewayYAML and reported
-// it FAILED, then the clock moved age on.
+// failedFor is a fleet whose collector was served gatewayYAML (version 1,
+// its first) and reported status for it a second later, then the clock
+// moved age on.
 func failedFor(t *testing.T, x *harness, status protobufs.RemoteConfigStatuses, age time.Duration) (fleets.Creation, uuid.UUID) {
 	t.Helper()
 	c, _ := assigned(x, gatewayYAML)
 	uid := uuid.New()
 	x.ok(rotate(c), message(uid, 1))
+	x.clock.Advance(time.Second)
 	x.ok(rotate(c), message(uid, 2, withStatus(gatewayYAML, status, "exporter failed")))
 	x.clock.Advance(age)
 	return c, uid
 }
 
-// A re-delivery that really re-delivers: a collector failed past
-// StuckThreshold is pushed the same bytes again, recorded as a delivery at
-// now, and asked for its full state; at most once every FullStateInterval,
-// on any replica.
-func TestAStuckFailedCollectorIsRedeliveredTheSameBytesAtMostOnceEveryThreeMinutes(t *testing.T) {
+// A re-send that really re-sends, now only for a history row marked failed
+// (it was a collector stuck failed past StuckThreshold, whatever its
+// history): version 1 FAILED, with nothing to roll back to, is marked
+// failed (telflo-rollback-workflow.drawio #6), and once FullStateInterval
+// has passed since its push it is pushed the same bytes again, recorded as
+// a delivery at now, and asked for its full state (#13); at most once every
+// FullStateInterval since the last push, on any replica.
+func TestAFailedRowIsResentAtMostOnceEveryThreeMinutes(t *testing.T) {
 	x := newHarness(t, testStores(t))
 	c, uid := failedFor(t, x, protobufs.RemoteConfigStatuses_RemoteConfigStatuses_FAILED, StuckThreshold+time.Second)
+	x.wantHistory("FAILED", c, uid, gatewayYAML, collectors.HistoryFailed)
 	firstServed := *x.collector(c, uid).ServedAt
 
 	answer := x.ok(rotate(c), message(uid, 10))
 	if got := pushed(t, answer); got != gatewayYAML || !fullState(answer) {
-		t.Fatalf("stuck failed: pushed %q, full state %v; want the same bytes and the ask", got, fullState(answer))
+		t.Fatalf("a failed row: pushed %q, full state %v; want the same bytes and the ask", got, fullState(answer))
 	}
 	l := x.collector(c, uid)
 	if !l.ServedAt.After(firstServed) || !l.ServedAt.Equal(storetest.Millisecond(x.clock.Now())) || l.FullStateRequestedAt == nil {
-		t.Fatalf("the re-delivery wasn't recorded: %+v", l.Collector)
+		t.Fatalf("the re-send wasn't recorded: %+v", l.Collector)
 	}
 	// Another replica, a minute later, the collector still failed and quiet:
-	// neither asked nor re-delivered.
+	// neither asked nor sent it again.
 	x.clock.Advance(time.Minute)
 	if again := x.replica().ok(rotate(c), message(uid, 11)); again.GetRemoteConfig() != nil || fullState(again) {
 		t.Fatalf("asked again within %s", FullStateInterval)
@@ -368,22 +399,30 @@ func TestAStuckFailedCollectorIsRedeliveredTheSameBytesAtMostOnceEveryThreeMinut
 	if again := x.ok(rotate(c), message(uid, 12)); again.GetRemoteConfig() == nil || !fullState(again) {
 		t.Fatalf("not asked again after %s", FullStateInterval)
 	}
+	x.wantHistory("re-sent", c, uid, gatewayYAML, collectors.HistoryFailed)
 }
 
-// A collector stuck applying is asked for its full state, not re-delivered;
-// one failed within the threshold is neither.
+// A collector stuck applying is asked for its full state, not pushed
+// again; one failed within the threshold is neither. With the config
+// history, stuck applying counts as failed for its row
+// (telflo-rollback-workflow.drawio #5): version 1, with nothing to roll
+// back to, is marked failed; the recent failure marked it failed already,
+// and within FullStateInterval of its push it isn't sent again (#13).
 func TestStuckApplyingIsAskedAndARecentFailureIsLeftAlone(t *testing.T) {
 	x := newHarness(t, testStores(t))
 	c, uid := failedFor(t, x, protobufs.RemoteConfigStatuses_RemoteConfigStatuses_APPLYING, StuckThreshold+time.Second)
+	x.wantHistory("applying", c, uid, gatewayYAML, collectors.HistoryOffered)
 	if answer := x.ok(rotate(c), message(uid, 10)); answer.GetRemoteConfig() != nil || !fullState(answer) {
 		t.Fatalf("stuck applying: push %v, full state %v; want the ask only", answer.GetRemoteConfig() != nil, fullState(answer))
 	}
+	x.wantHistory("stuck applying", c, uid, gatewayYAML, collectors.HistoryFailed)
 
 	y := newHarness(t, testStores(t))
 	c, uid = failedFor(t, y, protobufs.RemoteConfigStatuses_RemoteConfigStatuses_FAILED, 10*time.Second)
 	if answer := y.ok(rotate(c), message(uid, 10)); answer.GetRemoteConfig() != nil || fullState(answer) {
-		t.Fatalf("a recent failure was re-delivered or asked")
+		t.Fatalf("a recent failure was sent again or asked")
 	}
+	y.wantHistory("a recent failure", c, uid, gatewayYAML, collectors.HistoryFailed)
 }
 
 // Lost-state recovery: a collector that has polled before (sequence past 1)
@@ -1369,7 +1408,9 @@ func TestAVersionWithoutStoredNamesIsFilledInToo(t *testing.T) {
 // group, an organization value its pin hides, an offline collector, a move
 // after an unpolled rebinding (pending, pushed, In sync) and a move into a
 // group of the same variable group set since the last poll (pending, then
-// one poll moves the marker alone).
+// one poll moves the marker alone). With the config history: each delivery
+// is a new version, marked served_success by its APPLIED; a quiet step,
+// whose bytes didn't change, adds none.
 func TestSyncThroughThePoll(t *testing.T) {
 	storetest.Each(t, testDatabase, func(t *testing.T, s *storetest.Stores) {
 		x := newHarness(t, s)
@@ -1379,6 +1420,7 @@ func TestSyncThroughThePoll(t *testing.T) {
 		uid := uuid.New()
 		seq := uint64(0)
 		running := ""
+		var delivered []any
 		check := func(step string, want collectors.Sync) {
 			t.Helper()
 			if d := x.collector(c, uid).Sync(); d != want {
@@ -1414,6 +1456,8 @@ func TestSyncThroughThePoll(t *testing.T) {
 				t.Fatalf("%s: pushed again", step)
 			}
 			check(step+", applied", collectors.InSync)
+			delivered = append(delivered, running, collectors.HistoryServedSuccess)
+			x.wantHistory(step, c, uid, delivered...)
 		}
 		quiet := func(step string, before collectors.Sync) {
 			t.Helper()
@@ -1422,6 +1466,7 @@ func TestSyncThroughThePoll(t *testing.T) {
 				t.Fatalf("%s: pushed %q", step, got)
 			}
 			check(step+", polled", collectors.InSync)
+			x.wantHistory(step, c, uid, delivered...)
 		}
 
 		deliver("the first push", "a.example")

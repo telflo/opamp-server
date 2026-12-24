@@ -19,10 +19,14 @@ import (
 // Postgres stores as the server's role: a collector enrolls with the
 // default bearer, is handed the rotate token, is served its group's
 // version on it and reports it applied (in sync), then fails it (an error
-// row); a collector of a fleet with nothing assigned, reporting its own
-// file, is sent nothing and reads unassigned; a revoked rotate token
-// suspends the hand-off; the cap and another fleet's token are refused
-// 403.
+// row); with the config history, its push is version 1 and the APPLIED
+// marks it served_success, and a FAILED for a row that already succeeded
+// rolls nothing back and pushes nothing (only an offered row fails,
+// telflo-rollback-workflow.drawio #5), the fleet's mode coming with the
+// rotate bearer's token lookup; a collector of a fleet with nothing
+// assigned, reporting its own file, is sent nothing and reads unassigned;
+// a revoked rotate token suspends the hand-off; the cap and another
+// fleet's token are refused 403.
 func TestTheMainFlowsEndToEnd(t *testing.T) {
 	storetest.Each(t, testDatabase, func(t *testing.T, s *storetest.Stores) {
 		x := newHarness(t, s)
@@ -51,11 +55,16 @@ func TestTheMainFlowsEndToEnd(t *testing.T) {
 		if l.Served == nil || l.Served.ID != pub || l.Sync() != collectors.InSync || *l.EnrollmentTokenID != c.RotateTokenID {
 			t.Fatalf("after APPLIED: %+v sync %s", l.Collector, l.Sync())
 		}
+		x.wantHistory("applied", c, uid, gatewayYAML, collectors.HistoryServedSuccess)
 		x.clock.Advance(5 * time.Second)
-		x.pollBearer(rotated, message(uid, 2, withStatus(gatewayYAML, protobufs.RemoteConfigStatuses_RemoteConfigStatuses_FAILED, "")))
+		rec, answer = x.pollBearer(rotated, message(uid, 2, withStatus(gatewayYAML, protobufs.RemoteConfigStatuses_RemoteConfigStatuses_FAILED, "")))
+		if rec.Code != http.StatusOK || answer.GetRemoteConfig() != nil {
+			t.Fatalf("a FAILED for a row that succeeded: %d, pushed %v", rec.Code, answer.GetRemoteConfig() != nil)
+		}
 		if rows := x.errors(c, l.ID); len(rows) != 1 || rows[0].Message != emptyFailureMessage {
 			t.Fatalf("error rows: %+v", rows)
 		}
+		x.wantHistory("failed after success", c, uid, gatewayYAML, collectors.HistoryServedSuccess)
 
 		// A collector with nothing assigned, on its own file: sent nothing,
 		// unassigned (the sync's SQL on Postgres), nothing pinned or

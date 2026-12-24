@@ -619,7 +619,11 @@ type spy struct {
 	// is delegated: writes that commit between the poll statement and its
 	// cache miss's read.
 	beforeVariables func()
-	yamlOrgs        []uuid.UUID
+	// beforeReport, when set, runs once before the next Report is
+	// delegated: a write that commits between the poll's read and its
+	// report.
+	beforeReport func()
+	yamlOrgs     []uuid.UUID
 }
 
 func (s *spy) Variables(ctx context.Context, organizationID uuid.UUID, groupVariableGroupID, pinnedVariableGroupID *uuid.UUID) (orgvariables.Resolved, error) {
@@ -663,8 +667,12 @@ func (s *spy) YAML(ctx context.Context, organizationID uuid.UUID, ref collectors
 func (s *spy) Report(ctx context.Context, r collectors.Report) (bool, error) {
 	s.mu.Lock()
 	s.reports++
-	fail := s.failReport
+	fail, before := s.failReport, s.beforeReport
+	s.beforeReport = nil
 	s.mu.Unlock()
+	if before != nil {
+		before()
+	}
 	if fail != nil {
 		return false, fail
 	}

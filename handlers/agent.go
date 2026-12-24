@@ -4,9 +4,10 @@
 // the health gate, the push and the reconcile, and the rotation push, on
 // the fleet model's stores: the YAML cache keyed by organization and
 // SHA-256; an empty YAML never pushed; enrollment without a race (the
-// store's); no hot loop for an unassigned collector; a re-delivery that is
-// recorded as one; the acknowledgement's InstanceUid the raw 16 bytes; a
-// database failure answered 503, never 400; no error's text, YAML,
+// store's); no hot loop for an unassigned collector; a push, a re-push and
+// a rollback decided by the fleet's rollback mode and recorded in the
+// collector's config history; the acknowledgement's InstanceUid the raw 16
+// bytes; a database failure answered 503, never 400; no error's text, YAML,
 // attribute value or name in a log line, a span or an answer. A collector
 // nothing resolves for runs its own file and is sent no configuration.
 //
@@ -142,7 +143,6 @@ func NewAgentHandler(o Options) (*AgentHandler, error) {
 // of the log line a refused or failed poll writes.
 const (
 	outcomePushed            = "config_pushed"
-	outcomeRedelivered       = "config_redelivered"
 	outcomeReconciled        = "reconciled"
 	outcomeAck               = "ack"
 	outcomeFullState         = "full_state_requested"
@@ -190,6 +190,27 @@ const (
 	outcomeKeysUnavailable   = "keys_unavailable"
 	outcomeStoreFailed       = "store_failed"
 	outcomeEncodeFailed      = "encode_failed"
+)
+
+// The config history's outcomes (rollback_poll.go's decision applied):
+// outcomeRolledBack, a failed latest row rolled back with its target
+// pushed (telflo-rollback-workflow.drawio #6); outcomeTargetPushed, the
+// target of a rolled_back row pushed again (telflo-rollback-workflow.drawio
+// #13); outcomeRepushed, the latest row pushed again
+// (telflo-rollback-workflow.drawio #13 and #16,
+// supervisor-rollback-workflow.drawio #16); outcomeMarkedFailed, a failed
+// latest row with no target, or in a no_rollback fleet
+// (telflo-rollback-workflow.drawio #6); outcomeSupervisorRolledBack, the
+// supervisor's own rollback recorded (supervisor-rollback-workflow.drawio
+// #6); outcomeHistoryConflict, another writer took the history's next
+// version: the report written, nothing pushed, the next poll decides again.
+const (
+	outcomeRolledBack           = "config_rolled_back"
+	outcomeTargetPushed         = "rollback_target_pushed"
+	outcomeRepushed             = "config_repushed"
+	outcomeMarkedFailed         = "config_marked_failed"
+	outcomeSupervisorRolledBack = "supervisor_rolled_back"
+	outcomeHistoryConflict      = "history_conflict"
 )
 
 // The poll's own refusals.

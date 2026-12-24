@@ -92,9 +92,11 @@ github.com/telflo/opamp-server/handlers TestADefaultTokensPollEnrollsTheCollecto
 github.com/telflo/opamp-server/handlers TestADeletedGroupsCollectorIsRefusedAtItsFullState
 github.com/telflo/opamp-server/handlers TestADeletedVariableIsLeftAsWrittenOnTheNextPoll
 github.com/telflo/opamp-server/handlers TestAFailedReportRecordsAnErrorRow
+github.com/telflo/opamp-server/handlers TestAFailedRowIsResentAtMostOnceEveryThreeMinutes
 github.com/telflo/opamp-server/handlers TestAFleetDeletedMidPollAnswers401
 github.com/telflo/opamp-server/handlers TestAForeignGroupsRefusalHoldsWhenALaterMessageCarriesNoDescription
 github.com/telflo/opamp-server/handlers TestAGroupsAssignedVersionIsPushedThenAppliedReadsInSync
+github.com/telflo/opamp-server/handlers TestAHistoryConflictAnswersWithoutAPush
 github.com/telflo/opamp-server/handlers TestAMarkerNeverCoversAChangeThePollStatementDidntSee
 github.com/telflo/opamp-server/handlers TestAMissingReportIsAskedForOnlyFromACollectorThatPolledBefore
 github.com/telflo/opamp-server/handlers TestANameWithAControlCharacterIsNeitherTakenNorPushed
@@ -107,8 +109,8 @@ github.com/telflo/opamp-server/handlers TestAReplicaHasItsOwnVariablesCache
 github.com/telflo/opamp-server/handlers TestARotatedTokenInItsGraceIsPushedTheNewestOne
 github.com/telflo/opamp-server/handlers TestASteadyPollIsOneStoreCall
 github.com/telflo/opamp-server/handlers TestAStoreFailureAnswers503
-github.com/telflo/opamp-server/handlers TestAStuckFailedCollectorIsRedeliveredTheSameBytesAtMostOnceEveryThreeMinutes
 github.com/telflo/opamp-server/handlers TestASuspendedFleetsDefaultTokenIsPushedNothing
+github.com/telflo/opamp-server/handlers TestATargetThatNoLongerRebuildsIsNoTarget
 github.com/telflo/opamp-server/handlers TestAUsedValueChangeIsPushedOnTheNextPollOnly
 github.com/telflo/opamp-server/handlers TestAValueReachesTheCollectorWrittenLiterally
 github.com/telflo/opamp-server/handlers TestAVariablesReadFailureAnswers503
@@ -124,6 +126,7 @@ github.com/telflo/opamp-server/handlers TestBothFlowsShareTheseRules
 github.com/telflo/opamp-server/handlers TestBytesAlreadyRunningAreReconciledNotPushed
 github.com/telflo/opamp-server/handlers TestDecideNoRollback
 github.com/telflo/opamp-server/handlers TestDecideSupervisorRollback
+github.com/telflo/opamp-server/handlers TestDecideSwitchesOnTheModeAndAnUnsetModeIsTelfloRollback
 github.com/telflo/opamp-server/handlers TestDecideTelfloRollback
 github.com/telflo/opamp-server/handlers TestEachVariableComesFromThePinsGroupThenTheGroupsThenTheOrganization
 github.com/telflo/opamp-server/handlers TestEnrollmentRefusesARollbackDeclarationThatDoesntMatchTheFleet
@@ -131,13 +134,19 @@ github.com/telflo/opamp-server/handlers TestHostIPIsAStringOrAnArraysFirstString
 github.com/telflo/opamp-server/handlers TestMapRemoteConfigStatusMapsTheThreeReportedStatusesAndIgnoresTheRest
 github.com/telflo/opamp-server/handlers TestNeedsTarget
 github.com/telflo/opamp-server/handlers TestNoConfigurationIsPushedToAnAgentThatDoesntAcceptOne
+github.com/telflo/opamp-server/handlers TestNoRollbackMarksFailedAndResendsEveryThreeMinutes
 github.com/telflo/opamp-server/handlers TestNoSettingsArePushedWithoutTheCapability
 github.com/telflo/opamp-server/handlers TestReportedAttributesAreBoundedForTheStore
 github.com/telflo/opamp-server/handlers TestReportedFieldsAreWrittenOnlyWhenChanged
 github.com/telflo/opamp-server/handlers TestRollbackDeclared
+github.com/telflo/opamp-server/handlers TestStepTenAsksForTheFullState
 github.com/telflo/opamp-server/handlers TestStuckApplyingIsAskedAndARecentFailureIsLeftAlone
 github.com/telflo/opamp-server/handlers TestSupervisorFailedLatestStillDeliversANewConfig
+github.com/telflo/opamp-server/handlers TestSupervisorRollbackNeverPushesAnOfferedRowTwice
+github.com/telflo/opamp-server/handlers TestSupervisorRollbackRecordsTheSupervisorsRollback
 github.com/telflo/opamp-server/handlers TestSyncThroughThePoll
+github.com/telflo/opamp-server/handlers TestTelfloRollbackPushesTheLastConfigThatWorked
+github.com/telflo/opamp-server/handlers TestTelfloRollbackRollsBackAStuckApplying
 github.com/telflo/opamp-server/handlers TestTheAnswersInstanceUidIsTheRawSixteenBytes
 github.com/telflo/opamp-server/handlers TestTheBudgetBoundsTheNesting
 github.com/telflo/opamp-server/handlers TestTheBudgetCountsEveryField
@@ -157,6 +166,7 @@ github.com/telflo/opamp-server/handlers TestTheMarkerMovesOnlyWithTheBytesItWasS
 github.com/telflo/opamp-server/handlers TestThePollLogsAndTracesNoConfigurationTextNameOrBearer
 github.com/telflo/opamp-server/handlers TestThePollRefusesWhatItCantRead
 github.com/telflo/opamp-server/handlers TestTheServerNameHeaderNamesANewCollectorOnly
+github.com/telflo/opamp-server/handlers TestTheUpgradePushesNoCollectorAlreadyRunningItsConfig
 github.com/telflo/opamp-server/handlers TestTheVariablesCacheIsBoundedAndKeyedByOrganization
 github.com/telflo/opamp-server/handlers TestTheYAMLCacheIsReadPerOrganization
 github.com/telflo/opamp-server/handlers TestUnassignedCollectorsOfEitherFleetTypeArePolledAlike

@@ -52,8 +52,10 @@ const (
 )
 
 // Through every way the poll answers (the hand-off, a push, a reconcile, a
-// failure and the health gate, an unassigned collector reporting its own
-// file, each refusal, a store failure), no YAML, attribute value, error
+// failure and the health gate, the config history's failed row sent again
+// and its rollback to the last config that worked, an unassigned collector
+// reporting its own file, each refusal, a store failure), no YAML,
+// attribute value, error
 // text, name, label, variable value or bearer reaches a log line or a span
 // (its name, attributes, status or events); the ids and outcomes do, so the
 // capture isn't empty. On Postgres too, so the stores' spans are searched.
@@ -147,13 +149,23 @@ func TestThePollLogsAndTracesNoConfigurationTextNameOrBearer(t *testing.T) {
 		if push := pushed(t, pushedAnswer); !strings.Contains(push, canaryVariable) || !strings.Contains(push, canaryOverride) {
 			t.Fatalf("the capture's push isn't filled in with the value and the override")
 		}
-		// A failure, then the health gate, then a stuck re-delivery.
+		// A failure (version 1, nothing to roll back to: marked failed), then
+		// the health gate, then the failed row sent again once
+		// FullStateInterval has passed since its push (this was a stuck
+		// re-delivery before the config history), then its healthy APPLIED
+		// (served_success).
 		p := rotate(c)
+		x.clock.Advance(time.Second)
 		send(&p, "", message(uid, 2, withStatus(pushed(t, pushedAnswer), protobufs.RemoteConfigStatuses_RemoteConfigStatuses_FAILED, canaryError)), canaryName)
 		send(&p, "", message(uid, 3, withStatus(pushed(t, pushedAnswer), protobufs.RemoteConfigStatuses_RemoteConfigStatuses_APPLIED, ""),
 			withHealth(false, canaryHealth)), canaryName)
-		x.clock.Advance(StuckThreshold + time.Second)
-		send(&p, "", message(uid, 4), canaryName)
+		x.clock.Advance(FullStateInterval)
+		if push := pushed(t, send(&p, "", message(uid, 4), canaryName)); push != pushed(t, pushedAnswer) {
+			t.Fatalf("the failed row wasn't sent again")
+		}
+		x.clock.Advance(time.Second)
+		send(&p, "", message(uid, 5, withStatus(pushed(t, pushedAnswer), protobufs.RemoteConfigStatuses_RemoteConfigStatuses_APPLIED, ""),
+			withHealth(true, "")), canaryName)
 		// A variable group pinned on the collector, its override filled in.
 		pinnedGroup := uuid.New()
 		if _, _, err := s.Variables.CreateGroup(t.Context(), variables.NewGroup{ID: pinnedGroup, OrganizationID: storetest.OrgA,
@@ -162,8 +174,16 @@ func TestThePollLogsAndTracesNoConfigurationTextNameOrBearer(t *testing.T) {
 		}
 		x.override(storetest.OrgA, pinnedGroup, region, canaryPinned)
 		x.pinVariableGroup(c, x.collector(c, uid).ID, &pinnedGroup)
-		if push := pushed(t, send(&p, "", message(uid, 5), canaryName)); !strings.Contains(push, canaryPinned) {
+		pinnedPush := pushed(t, send(&p, "", message(uid, 6), canaryName))
+		if !strings.Contains(pinnedPush, canaryPinned) {
 			t.Fatalf("the pinned variable group's override wasn't filled in")
+		}
+		// It fails: rolled back to version 1, its bytes rebuilt from its
+		// recipe and pushed.
+		x.clock.Advance(time.Second)
+		if push := pushed(t, send(&p, "", message(uid, 7, withStatus(pinnedPush, protobufs.RemoteConfigStatuses_RemoteConfigStatuses_FAILED, canaryError)),
+			canaryName)); push != pushed(t, pushedAnswer) {
+			t.Fatalf("the failed pin wasn't rolled back to the last config that worked")
 		}
 		// An unassigned collector reporting its own file, the canaries in
 		// it: asked for its full state, then acknowledged, sent nothing.
@@ -220,7 +240,7 @@ func TestThePollLogsAndTracesNoConfigurationTextNameOrBearer(t *testing.T) {
 		for _, span := range recorder.Ended() {
 			fmt.Fprintf(&spans, "%s %v %v %v\n", span.Name(), span.Attributes(), span.Status(), span.Events())
 		}
-		for _, outcome := range []string{outcomeHandOff, outcomePushed, outcomeRedelivered, outcomeFullState, outcomeRenderedTooLarge} {
+		for _, outcome := range []string{outcomeHandOff, outcomePushed, outcomeRepushed, outcomeRolledBack, outcomeFullState, outcomeRenderedTooLarge} {
 			if !strings.Contains(spans.String(), outcome) {
 				t.Fatalf("no span holds %s: the capture is broken:\n%s", outcome, spans.String())
 			}

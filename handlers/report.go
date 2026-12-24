@@ -20,10 +20,13 @@ import (
 // The agent's capability bit 0x100, AcceptsOpAMPConnectionSettings: only an
 // agent that set it is pushed connection settings. And 0x2,
 // AcceptsRemoteConfig: only an agent that set it is pushed a configuration
-// (the supervisor's accepts_remote_config).
+// (the supervisor's accepts_remote_config). And 0x1000,
+// ReportsRemoteConfig: an agent that reports its configuration's status
+// (telflo-rollback-workflow.drawio #16).
 const (
 	acceptsConnectionSettings = uint64(protobufs.AgentCapabilities_AgentCapabilities_AcceptsOpAMPConnectionSettings)
 	acceptsRemoteConfigBit    = uint64(protobufs.AgentCapabilities_AgentCapabilities_AcceptsRemoteConfig)
+	reportsRemoteConfigBit    = uint64(protobufs.AgentCapabilities_AgentCapabilities_ReportsRemoteConfig)
 )
 
 // The description's attributes the poll reads.
@@ -35,9 +38,12 @@ const (
 )
 
 // StuckThreshold is how long a collector may report applying, or failed,
-// before it is asked for its full state (and a failed one re-delivered).
-// FullStateInterval spaces those asks, and an unassigned collector's, per
-// collector across replicas (full_state_requested_at).
+// before it is asked for its full state; applying for longer than it
+// counts as failed for the latest history row
+// (telflo-rollback-workflow.drawio #5). FullStateInterval spaces those
+// asks, and an unassigned collector's, per collector across replicas
+// (full_state_requested_at), and a failed row's re-send
+// (telflo-rollback-workflow.drawio #13).
 const (
 	StuckThreshold    = 3 * time.Minute
 	FullStateInterval = 3 * time.Minute
@@ -170,6 +176,12 @@ func acceptsSettings(msg *protobufs.AgentToServer) bool {
 // configuration (capability 0x2).
 func acceptsRemoteConfig(msg *protobufs.AgentToServer) bool {
 	return msg.GetCapabilities()&acceptsRemoteConfigBit != 0
+}
+
+// reportsRemoteConfig reports whether the agent reports its configuration's
+// status (capability 0x1000).
+func reportsRemoteConfig(msg *protobufs.AgentToServer) bool {
+	return msg.GetCapabilities()&reportsRemoteConfigBit != 0
 }
 
 // trimmedServerName is the ServerName header the supervisor sends, trimmed:

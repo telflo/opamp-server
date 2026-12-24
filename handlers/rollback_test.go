@@ -421,6 +421,10 @@ func TestNeedsTarget(t *testing.T) {
 		{"telflo, served_success", fleets.TelfloRollback, hrow("A", collectors.HistoryServedSuccess, at(-5)), collectors.StatusFailed, false},
 		{"telflo, failed latest", fleets.TelfloRollback, hrow("A", collectors.HistoryFailed, at(-5)), collectors.StatusFailed, false},
 		{"telflo, no rows", fleets.TelfloRollback, nil, collectors.StatusFailed, false},
+		// A principal without the mode (no path that sets it) is the
+		// column's default, telflo_rollback.
+		{"unset, rolled_back latest", "", hrow("A", collectors.HistoryRolledBack, at(-5)), "", true},
+		{"unset, offered with FAILED", "", hrow("A", collectors.HistoryOffered, at(-5)), collectors.StatusFailed, true},
 		{"supervisor, rolled_back", fleets.SupervisorRollback, hrow("A", collectors.HistoryRolledBack, at(-5)), "", false},
 		{"supervisor, offered with FAILED", fleets.SupervisorRollback, hrow("A", collectors.HistoryOffered, at(-5)), collectors.StatusFailed, false},
 		{"no_rollback, rolled_back", fleets.NoRollback, hrow("A", collectors.HistoryRolledBack, at(-5)), "", false},
@@ -434,5 +438,32 @@ func TestNeedsTarget(t *testing.T) {
 				t.Fatalf("needsTarget = %v, want %v", got, c.want)
 			}
 		})
+	}
+}
+
+// decide switches on the fleet's mode in one place; a principal without
+// one (no path that sets it) decides as telflo_rollback, the column's
+// default, not no_rollback.
+func TestDecideSwitchesOnTheModeAndAnUnsetModeIsTelfloRollback(t *testing.T) {
+	failedB := with(base(), func(in *rollbackInput) {
+		in.Reported, in.Wanted, in.Status, in.ReportAt = "B", "B", collectors.StatusFailed, at(-1)
+		in.Latest, in.Target = hrow("B", collectors.HistoryOffered, at(-2)), target("A")
+	})
+	appliedA := with(failedB, func(in *rollbackInput) { in.Reported, in.Status = "A", collectors.StatusApplied })
+	cases := []struct {
+		mode fleets.RollbackMode
+		in   rollbackInput
+		want want
+	}{
+		{"", failedB, want{push: pushTarget, set: "rolled_back"}},
+		{fleets.TelfloRollback, failedB, want{push: pushTarget, set: "rolled_back"}},
+		{fleets.NoRollback, failedB, want{set: "failed"}},
+		{fleets.SupervisorRollback, failedB, want{}},
+		{fleets.SupervisorRollback, appliedA, want{set: "rolled_back"}},
+	}
+	for _, c := range cases {
+		if got := flatten(decide(c.mode, c.in)); got != c.want {
+			t.Errorf("decide(%q) = %+v, want %+v", c.mode, got, c.want)
+		}
 	}
 }

@@ -47,11 +47,21 @@ func counts(row *collectors.HistoryRow, reportAt *time.Time) bool {
 	return reportAt != nil && row != nil && row.PushedAt != nil && reportAt.After(*row.PushedAt)
 }
 
+// modeOf is the fleet's rollback mode as the poll decides by it: a
+// principal without one (no path that sets it) is the column's default,
+// telflo_rollback.
+func modeOf(mode fleets.RollbackMode) fleets.RollbackMode {
+	if mode == "" {
+		return fleets.TelfloRollback
+	}
+	return mode
+}
+
 // needsTarget reports whether the poll must read the rollback target:
-// only in telflo_rollback, and only when the latest row is rolled_back, or
-// is offered and the collector reports FAILED or APPLYING.
+// only in telflo_rollback (modeOf), and only when the latest row is
+// rolled_back, or is offered and the collector reports FAILED or APPLYING.
 func needsTarget(mode fleets.RollbackMode, in rollbackInput) bool {
-	if mode != fleets.TelfloRollback || in.Latest == nil {
+	if modeOf(mode) != fleets.TelfloRollback || in.Latest == nil {
 		return false
 	}
 	switch in.Latest.Status {
