@@ -278,8 +278,15 @@ var Ana = &fleets.Actor{ID: uuid.MustParse("a0a0a0a0-0000-4000-8000-0000000000a0
 // Created.
 func (s *Stores) CreateFleet(t *testing.T, organizationID uuid.UUID, label string, typ fleets.Type) fleets.Creation {
 	t.Helper()
+	return s.CreateFleetWithMode(t, organizationID, label, typ, "")
+}
+
+// CreateFleetWithMode is CreateFleet with the fleet's rollback mode ("" for
+// the default, telflo_rollback).
+func (s *Stores) CreateFleetWithMode(t *testing.T, organizationID uuid.UUID, label string, typ fleets.Type, mode fleets.RollbackMode) fleets.Creation {
+	t.Helper()
 	result, created, err := s.Fleets.Create(context.Background(), fleets.NewFleet{
-		ID: uuid.New(), OrganizationID: organizationID, Label: label, Type: typ, CreatedBy: Ana,
+		ID: uuid.New(), OrganizationID: organizationID, Label: label, Type: typ, ConfigRollback: mode, CreatedBy: Ana,
 		RotateExpiresAt: Ptr(Now.AddDate(1, 0, 0)), At: Now,
 	})
 	if err != nil || result != fleets.Created {

@@ -40,7 +40,7 @@ func TestCreateMakesTheFleetItsDefaultGroupItsTwoTokensAndTheirEvents(t *testing
 		}
 		at := Millisecond(Now)
 		want := fleets.Fleet{ID: f.ID, OrganizationID: OrgA, Label: "edge-prod ☃", Type: fleets.TypeServer,
-			Status: fleets.StatusActive, CreatedBy: Ana, CreatedAt: at, UpdatedAt: at}
+			Status: fleets.StatusActive, ConfigRollback: fleets.TelfloRollback, CreatedBy: Ana, CreatedAt: at, UpdatedAt: at}
 		assertFleet(t, "the created fleet", c.Fleet, want)
 		if got, err := s.Fleets.Get(ctx, OrgA, f.ID); err != nil {
 			t.Fatal(err)
@@ -122,7 +122,7 @@ func assertFleet(t *testing.T, label string, got, want fleets.Fleet) {
 	sameActor := (got.CreatedBy == nil && want.CreatedBy == nil) ||
 		(got.CreatedBy != nil && want.CreatedBy != nil && *got.CreatedBy == *want.CreatedBy)
 	if got.ID != want.ID || got.OrganizationID != want.OrganizationID || got.Label != want.Label ||
-		got.Type != want.Type || got.Status != want.Status || !sameActor ||
+		got.Type != want.Type || got.Status != want.Status || got.ConfigRollback != want.ConfigRollback || !sameActor ||
 		!got.CreatedAt.Equal(want.CreatedAt) || !got.UpdatedAt.Equal(want.UpdatedAt) ||
 		got.CreatedAt.Location() != time.UTC || got.UpdatedAt.Location() != time.UTC {
 		t.Fatalf("%s = %+v, want %+v", label, got, want)
@@ -150,7 +150,7 @@ func TestCreateIsIdempotentOnTheCallersID(t *testing.T) {
 		}
 		at := Millisecond(Now)
 		assertFleet(t, "the unchanged fleet", c.Fleet, fleets.Fleet{ID: f.ID, OrganizationID: OrgA, Label: "edge-prod",
-			Type: fleets.TypeServer, Status: fleets.StatusActive, CreatedBy: Ana, CreatedAt: at, UpdatedAt: at})
+			Type: fleets.TypeServer, Status: fleets.StatusActive, ConfigRollback: fleets.TelfloRollback, CreatedBy: Ana, CreatedAt: at, UpdatedAt: at})
 		if c.DefaultGroupID != uuid.Nil || c.DefaultTokenID != uuid.Nil || c.RotateTokenID != uuid.Nil {
 			t.Fatalf("Unchanged revealed ids: %+v", c)
 		}
@@ -578,4 +578,118 @@ func TestNewPostgresRetriesADeadlockByDefault(t *testing.T) {
 	if got := fleets.DeadlockRetriesOf(fleets.NewPostgres(nil, fleets.WithDeadlockRetries(0))); got != 0 {
 		t.Fatalf("WithDeadlockRetries(0) leaves %d retries, want 0", got)
 	}
+}
+
+// A fleet made without a mode is telflo_rollback; the other two are stored as
+// given; a mode that isn't one is refused.
+func TestANewFleetIsTelfloRollbackUnlessItNamesAMode(t *testing.T) {
+	Each(t, testDatabase, func(t *testing.T, s *Stores) {
+		for _, c := range []struct {
+			label string
+			mode  fleets.RollbackMode
+			want  fleets.RollbackMode
+		}{
+			{"edge-default", "", fleets.TelfloRollback},
+			{"edge-telflo", fleets.TelfloRollback, fleets.TelfloRollback},
+			{"edge-no", fleets.NoRollback, fleets.NoRollback},
+			{"edge-supervisor", fleets.SupervisorRollback, fleets.SupervisorRollback},
+		} {
+			created := s.CreateFleetWithMode(t, OrgA, c.label, fleets.TypeServer, c.mode)
+			if created.Fleet.ConfigRollback != c.want {
+				t.Errorf("%s: created as %q, want %q", c.label, created.Fleet.ConfigRollback, c.want)
+			}
+			got, err := s.Fleets.Get(ctx, OrgA, created.Fleet.ID)
+			if err != nil || got.ConfigRollback != c.want {
+				t.Errorf("%s: stored as %q, %v; want %q", c.label, got.ConfigRollback, err, c.want)
+			}
+		}
+		before := s.Dump(t, OrgA)
+		f := newFleet(OrgA, "edge-bad", fleets.TypeServer)
+		f.ConfigRollback = "nope"
+		if _, _, err := s.Fleets.Create(ctx, f); !errors.Is(err, fleets.ErrInvalid) {
+			t.Errorf("Create with a bad mode = %v, want ErrInvalid", err)
+		}
+		s.Unchanged(t, "the refused create", OrgA, before)
+	})
+}
+
+// A fleet switches between telflo_rollback and no_rollback; updated_at moves
+// only on a change.
+func TestTheRollbackModeSwitchesBetweenTelfloAndNo(t *testing.T) {
+	Each(t, testDatabase, func(t *testing.T, s *Stores) {
+		c := s.CreateFleet(t, OrgA, "edge-prod", fleets.TypeServer)
+		id := c.Fleet.ID
+		later := Now.Add(time.Hour)
+		for _, step := range []struct {
+			to        fleets.RollbackMode
+			at        time.Time
+			updatedAt time.Time // what a change moves it to, or what stays
+		}{
+			{fleets.NoRollback, later, later},
+			{fleets.NoRollback, later.Add(time.Hour), later}, // no change
+			{fleets.TelfloRollback, later.Add(2 * time.Hour), later.Add(2 * time.Hour)},
+		} {
+			got, err := s.Fleets.Update(ctx, OrgA, id, fleets.Changes{ConfigRollback: Ptr(step.to)}, step.at)
+			if err != nil || got.ConfigRollback != step.to || !got.UpdatedAt.Equal(Millisecond(step.updatedAt)) {
+				t.Fatalf("Update to %s at %v = %+v, %v; want updated at %v", step.to, step.at, got, err, step.updatedAt)
+			}
+		}
+		if _, err := s.Fleets.Update(ctx, OrgA, id, fleets.Changes{ConfigRollback: Ptr(fleets.RollbackMode("nope"))}, later); !errors.Is(err, fleets.ErrInvalid) {
+			t.Errorf("Update to a bad mode = %v, want ErrInvalid", err)
+		}
+	})
+}
+
+// supervisor_rollback is chosen at creation and never switched to or from;
+// naming it again is a no-op; a fleet that isn't there is not found, not
+// fixed.
+func TestSupervisorRollbackIsFixed(t *testing.T) {
+	Each(t, testDatabase, func(t *testing.T, s *Stores) {
+		supervised := s.CreateFleetWithMode(t, OrgA, "edge-supervised", fleets.TypeServer, fleets.SupervisorRollback)
+		plain := s.CreateFleet(t, OrgA, "edge-plain", fleets.TypeServer)
+		before := s.Dump(t, OrgA)
+		later := Now.Add(time.Hour)
+
+		if _, err := s.Fleets.Update(ctx, OrgA, supervised.Fleet.ID, fleets.Changes{ConfigRollback: Ptr(fleets.TelfloRollback)}, later); !errors.Is(err, fleets.ErrRollbackModeFixed) {
+			t.Errorf("supervisor to telflo = %v, want ErrRollbackModeFixed", err)
+		}
+		if _, err := s.Fleets.Update(ctx, OrgA, supervised.Fleet.ID, fleets.Changes{ConfigRollback: Ptr(fleets.NoRollback), Label: Ptr("renamed")}, later); !errors.Is(err, fleets.ErrRollbackModeFixed) {
+			t.Errorf("supervisor to no, with a label = %v, want ErrRollbackModeFixed", err)
+		}
+		if _, err := s.Fleets.Update(ctx, OrgA, plain.Fleet.ID, fleets.Changes{ConfigRollback: Ptr(fleets.SupervisorRollback)}, later); !errors.Is(err, fleets.ErrRollbackModeFixed) {
+			t.Errorf("telflo to supervisor = %v, want ErrRollbackModeFixed", err)
+		}
+		if _, err := s.Fleets.Update(ctx, OrgA, uuid.New(), fleets.Changes{ConfigRollback: Ptr(fleets.SupervisorRollback)}, later); !errors.Is(err, fleets.ErrNotFound) {
+			t.Errorf("a missing fleet = %v, want ErrNotFound", err)
+		}
+		s.Unchanged(t, "the refused switches", OrgA, before)
+
+		got, err := s.Fleets.Update(ctx, OrgA, supervised.Fleet.ID, fleets.Changes{ConfigRollback: Ptr(fleets.SupervisorRollback)}, later)
+		if err != nil || got.ConfigRollback != fleets.SupervisorRollback || !got.UpdatedAt.Equal(Millisecond(Now)) {
+			t.Errorf("supervisor to supervisor = %+v, %v; want a no-op", got, err)
+		}
+	})
+}
+
+// A replayed create must name the mode the fleet has: another mode is a
+// Conflict, not Unchanged.
+func TestAReplayedCreateComparesTheMode(t *testing.T) {
+	Each(t, testDatabase, func(t *testing.T, s *Stores) {
+		f := newFleet(OrgA, "edge-prod", fleets.TypeServer)
+		f.ConfigRollback = fleets.NoRollback
+		if result, _, err := s.Fleets.Create(ctx, f); err != nil || result != fleets.Created {
+			t.Fatalf("Create = %v, %v", result, err)
+		}
+		if result, _, err := s.Fleets.Create(ctx, f); err != nil || result != fleets.Unchanged {
+			t.Errorf("the same create again = %v, %v; want unchanged", result, err)
+		}
+		f.ConfigRollback = fleets.TelfloRollback
+		if result, _, err := s.Fleets.Create(ctx, f); err != nil || result != fleets.Conflict {
+			t.Errorf("the same create with another mode = %v, %v; want conflict", result, err)
+		}
+		f.ConfigRollback = ""
+		if result, _, err := s.Fleets.Create(ctx, f); err != nil || result != fleets.Conflict {
+			t.Errorf("the same create without a mode = %v, %v; want conflict (the default is telflo_rollback)", result, err)
+		}
+	})
 }

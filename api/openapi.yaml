@@ -639,7 +639,8 @@ paths:
         encrypted.
 
         With an `id`: the organization already holding a fleet with this id,
-        `label` and `type` answers 200 with the fleet and no bearer, changing
+        `label`, `type` and `configRollback` (telflo_rollback when omitted)
+        answers 200 with the fleet and no bearer, changing
         nothing (a safe retry); the id held otherwise, by this organization or
         another, answers 409 `fleet_conflict`. Without an `id`, the server
         makes one, so such a POST can't be safely retried. A label another
@@ -778,12 +779,15 @@ paths:
     patch:
       operationId: updateFleet
       tags: [fleets]
-      summary: Rename a fleet, or archive or unarchive it.
+      summary: Rename a fleet, archive or unarchive it, or change its rollback mode.
       description: |
         Sets each field given; at least one. `updatedAt` moves only when
         something changes. An archived fleet's collectors are refused by the
         agent endpoint and its tokens can't be rotated; it can be
-        unarchived. A fleet's type never changes.
+        unarchived. A fleet's type never changes. `configRollback` switches
+        between `telflo_rollback` and `no_rollback`; a switch to or from
+        `supervisor_rollback` answers 409 `rollback_mode_fixed`, while naming
+        the mode the fleet already has changes nothing and answers 200.
       requestBody:
         required: true
         content:
@@ -804,15 +808,22 @@ paths:
         "404":
           $ref: "#/components/responses/FleetNotFound"
         "409":
-          description: Another of the organization's fleets has the label.
+          description: Another of the organization's fleets has the label (`fleet_label_taken`); or the change switches to or from `supervisor_rollback` (`rollback_mode_fixed`).
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
-              example:
-                error:
-                  code: fleet_label_taken
-                  message: Another of the organization's fleets has this label.
+              examples:
+                labelTaken:
+                  value:
+                    error:
+                      code: fleet_label_taken
+                      message: Another of the organization's fleets has this label.
+                rollbackModeFixed:
+                  value:
+                    error:
+                      code: rollback_mode_fixed
+                      message: "A fleet's supervisor_rollback mode is fixed: no fleet switches to it or from it."
         "413":
           $ref: "#/components/responses/PayloadTooLarge"
         "500":
@@ -3008,11 +3019,21 @@ components:
       type: string
       description: "`archived`: the agent endpoint refuses its collectors, and its tokens can't be rotated."
       enum: [active, archived]
+    FleetConfigRollback:
+      type: string
+      description: |
+        What answers a collector's failed config. `telflo_rollback`: the
+        server pushes the last config that worked. `no_rollback`: nothing
+        does. `supervisor_rollback`: the supervisor rolls back itself and the
+        server records it. A fleet switches between `telflo_rollback` and
+        `no_rollback`; `supervisor_rollback` is fixed for the fleet's life
+        (chosen at creation, never switched to or from).
+      enum: [telflo_rollback, no_rollback, supervisor_rollback]
     Fleet:
       type: object
       description: A fleet, a set of collectors that enroll with its tokens and are managed together.
       additionalProperties: false
-      required: [id, organizationId, label, type, status, createdBy, createdAt, updatedAt]
+      required: [id, organizationId, label, type, status, configRollback, createdBy, createdAt, updatedAt]
       properties:
         id:
           $ref: "#/components/schemas/Uuid"
@@ -3024,6 +3045,8 @@ components:
           $ref: "#/components/schemas/FleetType"
         status:
           $ref: "#/components/schemas/FleetStatus"
+        configRollback:
+          $ref: "#/components/schemas/FleetConfigRollback"
         createdBy:
           $ref: "#/components/schemas/Actor"
         createdAt:
@@ -3033,11 +3056,12 @@ components:
         updatedAt:
           type: string
           format: date-time
-          description: When its label or status last changed (createdAt until then).
+          description: When its label, status or configRollback last changed (createdAt until then).
     FleetCreateRequest:
       type: object
       description: |
-        A fleet to create. Every field but `id` is required; the nullable
+        A fleet to create. Every field but `id` and `configRollback`
+        (`telflo_rollback` when omitted) is required; the nullable
         ones are sent as null. No other field is allowed.
       additionalProperties: false
       required: [label, type, rotateExpiresAt, actor]
@@ -3048,6 +3072,8 @@ components:
           $ref: "#/components/schemas/FleetLabel"
         type:
           $ref: "#/components/schemas/FleetType"
+        configRollback:
+          $ref: "#/components/schemas/FleetConfigRollback"
         rotateExpiresAt:
           type: [string, "null"]
           format: date-time
@@ -3072,6 +3098,8 @@ components:
           $ref: "#/components/schemas/FleetLabel"
         status:
           $ref: "#/components/schemas/FleetStatus"
+        configRollback:
+          $ref: "#/components/schemas/FleetConfigRollback"
     FleetUnchanged:
       type: object
       description: A create's retry, answered with the fleet alone.
@@ -3202,7 +3230,7 @@ components:
       type: object
       description: A fleet as its reads answer it, with its summary.
       additionalProperties: false
-      required: [id, organizationId, label, type, status, createdBy, createdAt, updatedAt, summary]
+      required: [id, organizationId, label, type, status, configRollback, createdBy, createdAt, updatedAt, summary]
       properties:
         id:
           $ref: "#/components/schemas/Uuid"
@@ -3214,6 +3242,8 @@ components:
           $ref: "#/components/schemas/FleetType"
         status:
           $ref: "#/components/schemas/FleetStatus"
+        configRollback:
+          $ref: "#/components/schemas/FleetConfigRollback"
         createdBy:
           $ref: "#/components/schemas/Actor"
         createdAt:
@@ -3223,7 +3253,7 @@ components:
         updatedAt:
           type: string
           format: date-time
-          description: When its label or status last changed (createdAt until then).
+          description: When its label, status or configRollback last changed (createdAt until then).
         summary:
           $ref: "#/components/schemas/FleetSummary"
     FleetList:
@@ -4316,6 +4346,7 @@ components:
                 - fleet_conflict
                 - fleet_label_taken
                 - fleet_archived
+                - rollback_mode_fixed
                 - collector_group_not_found
                 - collector_group_name_taken
                 - collector_group_is_default

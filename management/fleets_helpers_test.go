@@ -93,9 +93,10 @@ func actorBody() body {
 // created is a create's 201, decoded.
 type created struct {
 	Fleet struct {
-		ID     string `json:"id"`
-		Label  string `json:"label"`
-		Status string `json:"status"`
+		ID             string `json:"id"`
+		Label          string `json:"label"`
+		Status         string `json:"status"`
+		ConfigRollback string `json:"configRollback"`
 	} `json:"fleet"`
 	DefaultGroup struct {
 		ID string `json:"id"`

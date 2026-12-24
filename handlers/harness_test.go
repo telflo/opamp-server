@@ -152,8 +152,15 @@ func (x *harness) replica(changes ...func(*Options)) *harness {
 // fleet creates a fleet of the organization at the clock's now.
 func (x *harness) fleet(org uuid.UUID, label string, typ fleets.Type) fleets.Creation {
 	x.t.Helper()
+	return x.fleetWithMode(org, label, typ, "")
+}
+
+// fleetWithMode is fleet with the fleet's rollback mode ("" for the
+// default, telflo_rollback).
+func (x *harness) fleetWithMode(org uuid.UUID, label string, typ fleets.Type, mode fleets.RollbackMode) fleets.Creation {
+	x.t.Helper()
 	result, created, err := x.s.Fleets.Create(context.Background(), fleets.NewFleet{
-		ID: uuid.New(), OrganizationID: org, Label: label, Type: typ, CreatedBy: storetest.Ana,
+		ID: uuid.New(), OrganizationID: org, Label: label, Type: typ, ConfigRollback: mode, CreatedBy: storetest.Ana,
 		RotateExpiresAt: storetest.Ptr(x.clock.Now().AddDate(1, 0, 0)), At: x.clock.Now(),
 	})
 	if err != nil || result != fleets.Created {

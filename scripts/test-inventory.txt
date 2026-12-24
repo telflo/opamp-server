@@ -226,6 +226,7 @@ github.com/telflo/opamp-server/management TestCollectorRepliesAndTheFleetSummary
 github.com/telflo/opamp-server/management TestCreateFleetAnswersTheFleetItsDefaultGroupAndBothBearers
 github.com/telflo/opamp-server/management TestCreateFleetIsIdempotentOnTheCallersID
 github.com/telflo/opamp-server/management TestCreateFleetRefusesABodyItCannotStore
+github.com/telflo/opamp-server/management TestCreateFleetTakesConfigRollback
 github.com/telflo/opamp-server/management TestDeleteConfigurationRemovesExactlyItsPublicationsInTheOrganization
 github.com/telflo/opamp-server/management TestDeleteOneIs204Then404AndNeverAnotherOrganizations
 github.com/telflo/opamp-server/management TestDeleteOrganizationDeletesItsPublicationsAndNoOneElses
@@ -258,6 +259,7 @@ github.com/telflo/opamp-server/management TestNewSecretsRefusesMissingAndShortSe
 github.com/telflo/opamp-server/management TestNoEndpointLetsAnotherOrganizationSeeOrChangeARow
 github.com/telflo/opamp-server/management TestOrganizationTimesAreTheInjectedClocks
 github.com/telflo/opamp-server/management TestOutsideTheAPIAnythingButHealthIs404
+github.com/telflo/opamp-server/management TestPatchFleetConfigRollback
 github.com/telflo/opamp-server/management TestPatchRenamesAndMovesUpdatedAtOnlyWhenTheNameChanges
 github.com/telflo/opamp-server/management TestPortDefaultsTo51235
 github.com/telflo/opamp-server/management TestPostAndPatchValidateTheBody
@@ -599,6 +601,8 @@ github.com/telflo/opamp-server/store/enrollmenttokens TestTwoConcurrentIssuesMak
 github.com/telflo/opamp-server/store/enrollmenttokens TestTwoConcurrentRotationsLeaveOneCurrentTokenAndOnePredecessorInItsGrace
 github.com/telflo/opamp-server/store/fleets TestACursorRoundTripsAndNothingElseParses
 github.com/telflo/opamp-server/store/fleets TestALabelWithUnicodeEdgeWhitespaceIsRefused
+github.com/telflo/opamp-server/store/fleets TestANewFleetIsTelfloRollbackUnlessItNamesAMode
+github.com/telflo/opamp-server/store/fleets TestAReplayedCreateComparesTheMode
 github.com/telflo/opamp-server/store/fleets TestAnotherOrganizationsFleetIsNotFoundAndUnchanged
 github.com/telflo/opamp-server/store/fleets TestCreateIsIdempotentOnTheCallersID
 github.com/telflo/opamp-server/store/fleets TestCreateMakesTheFleetItsDefaultGroupItsTwoTokensAndTheirEvents
@@ -606,6 +610,8 @@ github.com/telflo/opamp-server/store/fleets TestCreateRefusesWhatTheTablesRefuse
 github.com/telflo/opamp-server/store/fleets TestDeleteTakesTheFleetsGroupsTokensEventsAndCollectors
 github.com/telflo/opamp-server/store/fleets TestListIsNewestFirstPagesEveryFleetOnceAndFilters
 github.com/telflo/opamp-server/store/fleets TestNewPostgresRetriesADeadlockByDefault
+github.com/telflo/opamp-server/store/fleets TestSupervisorRollbackIsFixed
+github.com/telflo/opamp-server/store/fleets TestTheRollbackModeSwitchesBetweenTelfloAndNo
 github.com/telflo/opamp-server/store/fleets TestTwoSimultaneousIdenticalCreatesAreOneCreatedAndOneUnchanged
 github.com/telflo/opamp-server/store/fleets TestTypeAndStatusAnswersTheOrganizationsFleetOnly
 github.com/telflo/opamp-server/store/fleets TestUpdateRenamesArchivesAndUnarchives

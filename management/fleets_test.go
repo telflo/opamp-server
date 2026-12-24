@@ -202,6 +202,67 @@ func TestCreateFleetRefusesABodyItCannotStore(t *testing.T) {
 	}
 }
 
+// A create's configRollback is optional (telflo_rollback), echoed when given,
+// and refused when it isn't one of the three modes.
+func TestCreateFleetTakesConfigRollback(t *testing.T) {
+	s, _, _ := fleetServer(t)
+	valid := fleetBody(fleetA, "edge-prod", "server")
+
+	omitted := call(s, http.MethodPost, fleetsTarget(orgA), valid.bytes(), jsonType)
+	expectStatus(t, "no configRollback", omitted, http.StatusCreated)
+	var c created
+	decodeInto(t, omitted.Body.Bytes(), &c)
+	if c.Fleet.ConfigRollback != "telflo_rollback" {
+		t.Fatalf("the default mode = %q", c.Fleet.ConfigRollback)
+	}
+
+	supervised := call(s, http.MethodPost, fleetsTarget(orgA), fleetBody(fleetA2, "edge-dev", "server").with("configRollback", "supervisor_rollback").bytes(), jsonType)
+	expectStatus(t, "supervisor_rollback", supervised, http.StatusCreated)
+	decodeInto(t, supervised.Body.Bytes(), &c)
+	if c.Fleet.ConfigRollback != "supervisor_rollback" {
+		t.Fatalf("the supervisor fleet's mode = %q", c.Fleet.ConfigRollback)
+	}
+
+	for _, bad := range []any{"nope", nil, 7} {
+		expectError(t, "a bad configRollback", call(s, http.MethodPost, fleetsTarget(orgA),
+			fleetBody("", "edge-x", "server").with("configRollback", bad).bytes(), jsonType),
+			http.StatusBadRequest, codeInvalidRequest, messageConfigRollback)
+	}
+}
+
+// PATCH switches a fleet between telflo_rollback and no_rollback; a switch to
+// or from supervisor_rollback is 409 rollback_mode_fixed, naming the mode a
+// fleet has is a 200 no-op, and an empty body still names what it may.
+func TestPatchFleetConfigRollback(t *testing.T) {
+	s, _, _ := fleetServer(t)
+	createFleet(t, s, orgA, fleetA, "edge-prod", "server")
+	call(s, http.MethodPost, fleetsTarget(orgA), fleetBody(fleetA2, "edge-sup", "server").with("configRollback", "supervisor_rollback").bytes(), jsonType)
+
+	var fleet fleetReply
+	patched := call(s, http.MethodPatch, fleetTarget(orgA, fleetA), []byte(`{"configRollback":"no_rollback"}`), jsonType)
+	expectStatus(t, "telflo to no", patched, http.StatusOK)
+	decodeInto(t, patched.Body.Bytes(), &fleet)
+	if fleet.ConfigRollback != "no_rollback" {
+		t.Fatalf("the patched fleet = %+v", fleet)
+	}
+	before := dump(t, s, orgA)
+	expectError(t, "no to supervisor", call(s, http.MethodPatch, fleetTarget(orgA, fleetA), []byte(`{"configRollback":"supervisor_rollback"}`), jsonType),
+		http.StatusConflict, codeRollbackModeFixed, messageRollbackModeFixed)
+	expectError(t, "supervisor to telflo", call(s, http.MethodPatch, fleetTarget(orgA, fleetA2), []byte(`{"configRollback":"telflo_rollback"}`), jsonType),
+		http.StatusConflict, codeRollbackModeFixed, messageRollbackModeFixed)
+	if got := messageRollbackModeFixed; got != "A fleet's supervisor_rollback mode is fixed: no fleet switches to it or from it." {
+		t.Fatalf("the message = %q", got)
+	}
+	expectStatus(t, "supervisor to supervisor", call(s, http.MethodPatch, fleetTarget(orgA, fleetA2), []byte(`{"configRollback":"supervisor_rollback"}`), jsonType), http.StatusOK)
+	expectError(t, "a bad mode", call(s, http.MethodPatch, fleetTarget(orgA, fleetA), []byte(`{"configRollback":"nope"}`), jsonType),
+		http.StatusBadRequest, codeInvalidRequest, messageConfigRollback)
+	expectError(t, "an empty body", call(s, http.MethodPatch, fleetTarget(orgA, fleetA), []byte(`{}`), jsonType),
+		http.StatusBadRequest, codeInvalidRequest, "The request body must name label, status or configRollback.")
+	if after := dump(t, s, orgA); after != before {
+		t.Fatal("a refused or no-op patch changed organization A's rows")
+	}
+}
+
 // GET …/fleets pages newest first and filters by status; PATCH renames,
 // archives and unarchives (updatedAt moving only on a change); DELETE takes
 // the fleet with everything it holds.

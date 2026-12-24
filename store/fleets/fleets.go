@@ -71,6 +71,23 @@ func (s Status) Valid() bool {
 	return s == StatusActive || s == StatusArchived
 }
 
+// RollbackMode is how a fleet answers a collector's failed config: the
+// server pushes the last config that worked, the supervisor does it itself,
+// or nothing does.
+type RollbackMode string
+
+// The rollback modes: the only ones Valid accepts.
+const (
+	TelfloRollback     RollbackMode = "telflo_rollback"
+	NoRollback         RollbackMode = "no_rollback"
+	SupervisorRollback RollbackMode = "supervisor_rollback"
+)
+
+// Valid reports whether m is a rollback mode.
+func (m RollbackMode) Valid() bool {
+	return m == TelfloRollback || m == NoRollback || m == SupervisorRollback
+}
+
 // Actor is a person the platform names as making a change: its id and their
 // email at the time, a snapshot. The stores keep both or neither.
 type Actor struct {
@@ -129,10 +146,12 @@ type Fleet struct {
 	Label          string
 	Type           Type
 	Status         Status
+	// ConfigRollback is the fleet's rollback mode.
+	ConfigRollback RollbackMode
 	// CreatedBy is nil for a fleet no person made.
 	CreatedBy *Actor
 	CreatedAt time.Time
-	// UpdatedAt is when its label or status last changed: CreatedAt until
+	// UpdatedAt is when its label, status or rollback mode last changed: CreatedAt until
 	// then.
 	UpdatedAt time.Time
 }
@@ -144,6 +163,8 @@ type NewFleet struct {
 	OrganizationID uuid.UUID
 	Label          string
 	Type           Type
+	// ConfigRollback is the fleet's rollback mode; "" stores TelfloRollback.
+	ConfigRollback RollbackMode
 	// CreatedBy is the person creating it, or nil; also the actor of the
 	// tokens' `issued` events.
 	CreatedBy *Actor
@@ -179,8 +200,8 @@ const (
 	// Created: the fleet, its Default group, its two tokens and their
 	// `issued` events are stored.
 	Created CreateResult = iota + 1
-	// Unchanged: the organization already holds a fleet with this id, label
-	// and type; nothing changed, and Create returns the stored fleet.
+	// Unchanged: the organization already holds a fleet with this id, label,
+	// type and rollback mode; nothing changed, and Create returns the stored fleet.
 	Unchanged
 	// Conflict: the id is taken by a different fleet, or by another
 	// organization's. Create returns nothing about it.
@@ -205,8 +226,9 @@ func (r CreateResult) String() string {
 
 // Changes is what Update changes: each non-nil field.
 type Changes struct {
-	Label  *string
-	Status *Status
+	Label          *string
+	Status         *Status
+	ConfigRollback *RollbackMode
 }
 
 var (
@@ -219,6 +241,9 @@ var (
 	// ErrLabelTaken is Update's answer for a label another of the
 	// organization's fleets has.
 	ErrLabelTaken = errors.New("fleets: label taken")
+	// ErrRollbackModeFixed is Update's answer for a switch to or from
+	// supervisor_rollback.
+	ErrRollbackModeFixed = errors.New("fleets: supervisor_rollback is fixed for a fleet's life")
 	// ErrInvalid is the answer for a value the tables would refuse (a
 	// label, a type, a status, an actor, a rotate token's expiry); it is
 	// wrapped with the field's name, never its value.
@@ -258,7 +283,7 @@ type Store interface {
 	Get(ctx context.Context, organizationID, id uuid.UUID) (Fleet, error)
 	// Update applies changes to the organization's fleet id and returns it.
 	// UpdatedAt moves to at only when something changes. ErrNotFound,
-	// ErrLabelTaken, or ErrInvalid.
+	// ErrLabelTaken, ErrRollbackModeFixed, or ErrInvalid.
 	Update(ctx context.Context, organizationID, id uuid.UUID, changes Changes, at time.Time) (Fleet, error)
 	// Delete removes the organization's fleet id and everything it holds,
 	// reporting whether there was one.
@@ -275,6 +300,8 @@ func (f NewFleet) validate() error {
 		return invalid("label")
 	case !f.Type.Valid():
 		return invalid("type")
+	case f.ConfigRollback != "" && !f.ConfigRollback.Valid():
+		return invalid("config rollback")
 	case !ValidActor(f.CreatedBy):
 		return invalid("created by")
 	case f.RotateExpiresAt != nil && !f.RotateExpiresAt.UTC().Truncate(Precision).After(f.At.UTC().Truncate(Precision)):
@@ -290,6 +317,8 @@ func (c Changes) validate() error {
 		return invalid("label")
 	case c.Status != nil && !c.Status.Valid():
 		return invalid("status")
+	case c.ConfigRollback != nil && !c.ConfigRollback.Valid():
+		return invalid("config rollback")
 	}
 	return nil
 }

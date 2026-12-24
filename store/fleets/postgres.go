@@ -61,7 +61,7 @@ const (
 
 // columns is every column of fleets, in the order scanFleet reads them.
 const columns = `id, organization_id, label, type, status,
-	created_by_id, created_by_email, created_at, updated_at`
+	created_by_id, created_by_email, created_at, updated_at, config_rollback`
 
 // Create makes the fleet and what it starts with in one transaction. It
 // needs no lock of its own before its first insert (the lock order rule):
@@ -86,6 +86,9 @@ func (s *Postgres) Create(ctx context.Context, f NewFleet) (result CreateResult,
 		rotateExpiresAt = &t
 	}
 	actorID, actorEmail := actorColumns(f.CreatedBy)
+	if f.ConfigRollback == "" {
+		f.ConfigRollback = TelfloRollback
+	}
 	c = Creation{
 		DefaultGroupID:  uuid.New(),
 		DefaultTokenID:  uuid.New(),
@@ -97,10 +100,11 @@ func (s *Postgres) Create(ctx context.Context, f NewFleet) (result CreateResult,
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 			insert into opamp_server.fleets (`+columns+`)
-			values ($1, $2, $3, $4, 'active', $5, $6, $7, $7)
+			values ($1, $2, $3, $4, 'active', $5, $6, $7, $7, $8)
 			on conflict do nothing
 			returning `+columns,
-			f.ID, f.OrganizationID, f.Label, string(f.Type), actorID, actorEmail, now)
+			f.ID, f.OrganizationID, f.Label, string(f.Type), actorID, actorEmail, now,
+			string(f.ConfigRollback))
 		if err != nil {
 			return err
 		}
@@ -152,7 +156,7 @@ func (s *Postgres) Create(ctx context.Context, f NewFleet) (result CreateResult,
 	case errors.Is(err, ErrNotFound):
 	case err != nil:
 		return 0, Creation{}, fmt.Errorf("fleets: create: %w", err)
-	case existing.Label == f.Label && existing.Type == f.Type:
+	case existing.Label == f.Label && existing.Type == f.Type && existing.ConfigRollback == f.ConfigRollback:
 		return Unchanged, Creation{Fleet: existing}, nil
 	default:
 		return Conflict, Creation{}, nil
@@ -244,13 +248,15 @@ func (s *Postgres) get(ctx context.Context, organizationID, id uuid.UUID) (Fleet
 }
 
 // Update applies changes in one statement; updated_at moves only when the
-// label or the status changes. The statement matches nothing when another of
+// label, the status or the rollback mode changes. The statement matches nothing when another of
 // the organization's fleets has the new label: a label taken is found
 // without raising the unique key's violation, whose DETAIL Postgres would
 // write to its log with the label in it, and a read then tells a fleet not
 // found from a label taken. Only a race with another's write of the label,
 // after the statement's snapshot, reaches the unique key, still
-// ErrLabelTaken.
+// ErrLabelTaken. A switch to or from supervisor_rollback matches nothing
+// either (the statement is the enforcement, no trigger), and the read tells
+// it from not found: ErrRollbackModeFixed.
 func (s *Postgres) Update(ctx context.Context, organizationID, id uuid.UUID, changes Changes, now time.Time) (f Fleet, err error) {
 	if err := changes.validate(); err != nil {
 		return Fleet{}, err
@@ -262,32 +268,44 @@ func (s *Postgres) Update(ctx context.Context, organizationID, id uuid.UUID, cha
 		v := string(*changes.Status)
 		status = &v
 	}
+	var mode *string
+	if changes.ConfigRollback != nil {
+		v := string(*changes.ConfigRollback)
+		mode = &v
+	}
 	rows, err := s.pool.Query(ctx, `
 		update opamp_server.fleets
 		   set label = coalesce($3, label),
 		       status = coalesce($4, status),
+		       config_rollback = coalesce($6, config_rollback),
 		       updated_at = case
 		         when label is distinct from coalesce($3, label)
-		           or status is distinct from coalesce($4, status) then $5
+		           or status is distinct from coalesce($4, status)
+		           or config_rollback is distinct from coalesce($6, config_rollback) then $5
 		         else updated_at end
 		 where organization_id = $1 and id = $2
+		   and ($6::text is null or $6::text = config_rollback
+		        or (config_rollback <> 'supervisor_rollback' and $6::text <> 'supervisor_rollback'))
 		   and ($3::text is null or not exists (
 		         select 1
 		           from opamp_server.fleets x
 		          where x.organization_id = $1 and x.label = $3::text and x.id <> $2))
 		returning `+columns,
-		organizationID, id, changes.Label, status, at(now))
+		organizationID, id, changes.Label, status, at(now), mode)
 	if err != nil {
 		return Fleet{}, fmt.Errorf("fleets: update: %w", err)
 	}
 	f, err = pgx.CollectExactlyOneRow(rows, scanFleet)
 	switch {
-	case errors.Is(err, pgx.ErrNoRows) && changes.Label != nil:
-		switch _, err := s.get(ctx, organizationID, id); {
+	case errors.Is(err, pgx.ErrNoRows) && (changes.Label != nil || changes.ConfigRollback != nil):
+		existing, err := s.get(ctx, organizationID, id)
+		switch {
 		case errors.Is(err, ErrNotFound):
 			return Fleet{}, ErrNotFound
 		case err != nil:
 			return Fleet{}, fmt.Errorf("fleets: update: %w", err)
+		case changes.ConfigRollback != nil && !modeSwitchAllowed(existing.ConfigRollback, *changes.ConfigRollback):
+			return Fleet{}, ErrRollbackModeFixed
 		}
 		return Fleet{}, ErrLabelTaken
 	case errors.Is(err, pgx.ErrNoRows):
@@ -298,6 +316,12 @@ func (s *Postgres) Update(ctx context.Context, organizationID, id uuid.UUID, cha
 		return Fleet{}, fmt.Errorf("fleets: update: %w", err)
 	}
 	return f, nil
+}
+
+// modeSwitchAllowed mirrors Update's guard: a mode may change to itself, or
+// between telflo_rollback and no_rollback, never to or from supervisor_rollback.
+func modeSwitchAllowed(from, to RollbackMode) bool {
+	return from == to || (from != SupervisorRollback && to != SupervisorRollback)
 }
 
 // Delete removes the organization's fleet id; the foreign keys' on delete
@@ -428,7 +452,8 @@ func isViolation(err error, code, constraint string) bool {
 // not failures.
 func answerOrFailure(err error) error {
 	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrLabelTaken) ||
-		errors.Is(err, ErrOrganizationNotFound) || errors.Is(err, ErrInvalid) {
+		errors.Is(err, ErrOrganizationNotFound) || errors.Is(err, ErrInvalid) ||
+		errors.Is(err, ErrRollbackModeFixed) {
 		return nil
 	}
 	return err
@@ -442,7 +467,7 @@ func scanFleet(row pgx.CollectableRow) (Fleet, error) {
 		actorEmail *string
 	)
 	if err := row.Scan(&f.ID, &f.OrganizationID, &f.Label, &f.Type, &f.Status,
-		&actorID, &actorEmail, &f.CreatedAt, &f.UpdatedAt); err != nil {
+		&actorID, &actorEmail, &f.CreatedAt, &f.UpdatedAt, &f.ConfigRollback); err != nil {
 		return Fleet{}, err
 	}
 	if actorID != nil && actorEmail != nil {

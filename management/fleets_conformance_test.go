@@ -106,6 +106,12 @@ func fleetConformanceCases() []conformanceCase {
 		{name: "get fleet under an unregistered organization", method: get, target: fleetTarget(orgC, fleetA), status: 404, conforms: true},
 		{name: "get fleet registry down", method: get, target: fleetTarget(orgA, fleetA), failingOrganizations: true, status: 500, conforms: true},
 
+		{name: "create fleet with a configRollback", method: post, target: fleetsTarget(orgA), contentType: jsonType,
+			payload: server.with("configRollback", "supervisor_rollback").bytes(), status: 201, conforms: true},
+		{name: "switch a fleet's configRollback", method: patch, target: fleetTarget(orgA, fleetA), contentType: jsonType,
+			payload: []byte(`{"configRollback":"no_rollback"}`), seed: withFleet, status: 200, conforms: true},
+		{name: "switch a fleet to supervisor_rollback", method: patch, target: fleetTarget(orgA, fleetA), contentType: jsonType,
+			payload: []byte(`{"configRollback":"supervisor_rollback"}`), seed: withFleet, status: 409, conforms: true},
 		{name: "rename fleet", method: patch, target: fleetTarget(orgA, fleetA), contentType: jsonType, payload: []byte(`{"label":"edge-eu"}`),
 			seed: withFleet, status: 200, conforms: true},
 		{name: "archive fleet", method: patch, target: fleetTarget(orgA, fleetA), contentType: jsonType, payload: []byte(`{"status":"archived"}`),

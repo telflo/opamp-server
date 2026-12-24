@@ -28,18 +28,20 @@ const (
 
 // The fields' messages.
 const (
-	messageLabel         = "label must be 1 to 80 characters, with no leading or trailing whitespace and no control character."
-	messageGroupName     = "name must be 1 to 80 characters, with no leading or trailing whitespace and no control character."
-	messageFleetType     = "type must be server or kubernetes-supervisor."
-	messageFleetStatus   = "status must be active or archived."
-	messageAnnotations   = "annotations must be a JSON object of at most 16384 bytes, or null."
-	messageNoFleetChange = "The request body must name label or status."
-	messageNoGroupChange = "The request body must name at least one field."
+	messageLabel          = "label must be 1 to 80 characters, with no leading or trailing whitespace and no control character."
+	messageGroupName      = "name must be 1 to 80 characters, with no leading or trailing whitespace and no control character."
+	messageFleetType      = "type must be server or kubernetes-supervisor."
+	messageFleetStatus    = "status must be active or archived."
+	messageAnnotations    = "annotations must be a JSON object of at most 16384 bytes, or null."
+	messageNoFleetChange  = "The request body must name label, status or configRollback."
+	messageConfigRollback = "configRollback must be telflo_rollback, no_rollback or supervisor_rollback."
+	messageNoGroupChange  = "The request body must name at least one field."
 )
 
 // decodeFleetCreate reads POST …/fleets's body: {"label", "type",
 // "rotateExpiresAt", "actor"}, the last two nullable, and an optional "id"
-// (a UUID; null is refused). rotateExpiresAt, when set, must be after now.
+// (a UUID; null is refused) and "configRollback" (a rollback mode; null is
+// refused; omitted stores telflo_rollback). rotateExpiresAt, when set, must be after now.
 // It reports whether the body named an id.
 func decodeFleetCreate(body []byte, now time.Time) (fleets.NewFleet, bool, *requestError) {
 	var f fleets.NewFleet
@@ -47,7 +49,7 @@ func decodeFleetCreate(body []byte, now time.Time) (fleets.NewFleet, bool, *requ
 	if rerr != nil {
 		return f, false, rerr
 	}
-	top, rerr := decodeObjectWithOptional(raw, "", "", []string{"label", "type", "rotateExpiresAt", "actor"}, []string{"id"})
+	top, rerr := decodeObjectWithOptional(raw, "", "", []string{"label", "type", "rotateExpiresAt", "actor"}, []string{"id", "configRollback"})
 	if rerr != nil {
 		return f, false, rerr
 	}
@@ -65,6 +67,13 @@ func decodeFleetCreate(body []byte, now time.Time) (fleets.NewFleet, bool, *requ
 		return f, false, invalid(messageFleetType)
 	}
 	f.Type = fleets.Type(kind)
+	if top.has("configRollback") {
+		mode, rerr := decodeConfigRollback(top)
+		if rerr != nil {
+			return f, false, rerr
+		}
+		f.ConfigRollback = mode
+	}
 	if f.RotateExpiresAt, rerr = optionalDateTime(top, "rotateExpiresAt"); rerr != nil {
 		return f, false, rerr
 	}
@@ -78,18 +87,18 @@ func decodeFleetCreate(body []byte, now time.Time) (fleets.NewFleet, bool, *requ
 }
 
 // decodeFleetUpdate reads PATCH …/fleets/{fleetId}'s body: "label" and
-// "status", at least one, neither null.
+// "status" and "configRollback", at least one, none null.
 func decodeFleetUpdate(body []byte) (fleets.Changes, *requestError) {
 	var c fleets.Changes
 	raw, rerr := decodeBody(body)
 	if rerr != nil {
 		return c, rerr
 	}
-	top, rerr := decodeObjectWithOptional(raw, "", "", nil, []string{"label", "status"})
+	top, rerr := decodeObjectWithOptional(raw, "", "", nil, []string{"label", "status", "configRollback"})
 	if rerr != nil {
 		return c, rerr
 	}
-	if !top.has("label") && !top.has("status") {
+	if !top.has("label") && !top.has("status") && !top.has("configRollback") {
 		return c, invalid(messageNoFleetChange)
 	}
 	if top.has("label") {
@@ -107,7 +116,24 @@ func decodeFleetUpdate(body []byte) (fleets.Changes, *requestError) {
 		}
 		c.Status = &status
 	}
+	if top.has("configRollback") {
+		mode, rerr := decodeConfigRollback(top)
+		if rerr != nil {
+			return c, rerr
+		}
+		c.ConfigRollback = &mode
+	}
 	return c, nil
+}
+
+// decodeConfigRollback reads a "configRollback": one of the three modes.
+func decodeConfigRollback(top *jsonObject) (fleets.RollbackMode, *requestError) {
+	raw, rerr := top.string("configRollback")
+	mode := fleets.RollbackMode(raw)
+	if rerr != nil || !mode.Valid() {
+		return "", invalid(messageConfigRollback)
+	}
+	return mode, nil
 }
 
 // fleetLabel reads a label: 1 to 80 characters, trimmed (no leading or
@@ -336,6 +362,7 @@ type fleetReply struct {
 	Label          string      `json:"label"`
 	Type           string      `json:"type"`
 	Status         string      `json:"status"`
+	ConfigRollback string      `json:"configRollback"`
 	CreatedBy      *actorReply `json:"createdBy"`
 	CreatedAt      string      `json:"createdAt"`
 	UpdatedAt      string      `json:"updatedAt"`
@@ -344,7 +371,7 @@ type fleetReply struct {
 func fleetJSON(f fleets.Fleet) fleetReply {
 	return fleetReply{
 		ID: f.ID.String(), OrganizationID: f.OrganizationID.String(), Label: f.Label,
-		Type: string(f.Type), Status: string(f.Status), CreatedBy: actorJSON(f.CreatedBy),
+		Type: string(f.Type), Status: string(f.Status), ConfigRollback: string(f.ConfigRollback), CreatedBy: actorJSON(f.CreatedBy),
 		CreatedAt: formatTime(f.CreatedAt), UpdatedAt: formatTime(f.UpdatedAt),
 	}
 }
