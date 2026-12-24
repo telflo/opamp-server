@@ -296,7 +296,7 @@ for `telflo_rollback` and `no_rollback`, and
 for `supervisor_rollback`. The code cites their steps in comments as
 `telflo-rollback-workflow.drawio #N` and `supervisor-rollback-workflow.drawio #N`;
 a change to a flow changes its diagram in the same commit. The steps below
-are in the order of the reasoning, not the diagrams' numbers.
+use the diagrams' own numbers, so a citation lands on the same step here.
 
 Every mode runs one pipeline: read the state (the poll statement also reads
 the collector's latest history row, by primary key, and the fleet's mode
@@ -308,56 +308,63 @@ differs by mode, in two pure functions that see no protobuf and no database:
 
 #### `telflo_rollback` and `no_rollback`
 
-1. **The reported hash** is this message's `RemoteConfigStatus` hash, else the
-   stored `effective_sha256`.
-2. **The latest row** is read.
-3. **A reported hash that isn't the latest row's** (a bootstrap or local
-   configuration, one from before 0.4.0, an older version's) skips to the
-   wanted configuration (6): a failure there rolls nothing back.
-4. **Failed, and the row still `offered`: roll back.** Failed is a FAILED
-   report (the [health gate's](#the-health-gate-on-applied) included), or
-   APPLYING for the row's hash reported more than 3 minutes ago
-   (`StuckThreshold`); either only when the report counts for the row. It is
-   the first FAILED: waiting can't tell a recovered collector from one
-   crash-looping, since the supervisor sends no new status on recovery. The
-   row becomes `rolled_back`, and the **rollback target**, the newest
-   `served_success` row older than it whose recipe still rebuilds to its
-   hash, is rebuilt and pushed. With no target (version 1 failed, no earlier
-   success, a purged publication), or in a `no_rollback` fleet, the row
-   becomes `failed` instead and nothing is pushed. A rolled-back or failed row
-   is never offered again as a new version.
-5. **Success**: the reported hash is the latest row's, the row is `offered`
-   or `failed`, and the collector reports APPLIED for it in a report that
-   counts: the row becomes `served_success`, nothing is pushed. No soak time.
-6. **The wanted configuration** is worked out as for any poll: resolve, fill
-   in, hash.
-7. **The wanted hash differs from the latest row's** (or there is no row):
-   version n+1 is inserted `offered`, with its `rendered_configs` row, and
-   pushed. Exception: a collector with no rows that already reports APPLIED
-   for the wanted hash gets version 1 as `served_success` and no push (its
-   served pointer and marker reconcile as before). **This keeps an upgrade
-   from pushing every collector.** A configuration FAILED or APPLYING at the
-   upgrade doesn't take the exception.
-8. **The latest row is `rolled_back`**: the target is pushed again unless the
-   collector reports its hash. **It is `failed`**: the row's configuration is
-   pushed again, asking for the full state, at most every 3 minutes since its
-   `pushed_at`. The supervisor sees an unchanged configuration and answers
-   APPLIED at once without a restart: step 5 then marks a recovered collector
-   a success, and one still crash-looping is turned into failed by the health
-   gate again, changing nothing.
-9. **The collector reports the latest row's hash** in a report that counts for
-   it, or the row is `served_success`: nothing to push.
-10. **Otherwise** (the latest row is `offered` or `served_success` and the
-    collector reports another hash: a lost push, a stale report): the latest
-    is pushed again, asking for the full state, on every poll that gets
-    here, to an agent that reports its configuration status (capability
-    `ReportsRemoteConfig`, `0x1000`, **and** a stored `effective_sha256`). Its
-    answer reports the latest hash, and step 9 ends it. Any other agent is
-    pushed once and then treated as served.
+Each step carries its number in
+[telflo-rollback-workflow.drawio](workflows/telflo-rollback-workflow.drawio).
 
-When a poll inserts n+1 while the latest row is still `offered`, that row
-becomes `superseded` in the same statement, in every mode. Nothing but the
-history itself reads it.
+- **#1, #2** The collector polls. The reported hash is this message's
+  `RemoteConfigStatus` hash, else the stored `effective_sha256`; the latest
+  row is read.
+- **#3** A reported hash that isn't the latest row's (a bootstrap or local
+  configuration, one from before 0.4.0, an older version's) skips to #9: a
+  failure there rolls nothing back.
+- **#4** The status must have been recorded strictly after the row's push;
+  if not, it skips to #9.
+- **#5, #6** **Failed, and the row still `offered`: roll back.** Failed is a
+  FAILED report (the [health gate's](#the-health-gate-on-applied) included),
+  or APPLYING for the row's hash reported more than 3 minutes ago
+  (`StuckThreshold`). It is the first FAILED: waiting can't tell a recovered
+  collector from one crash-looping, since the supervisor sends no new status
+  on recovery. #6 marks the row `rolled_back` and pushes the **rollback
+  target**, the newest `served_success` row older than it whose recipe still
+  rebuilds to its hash. With no target (version 1 failed, no earlier
+  success, a purged publication), or in a `no_rollback` fleet (the only
+  place the two modes differ), the row becomes `failed` instead and nothing
+  is pushed. A rolled-back or failed row is never offered again as a new
+  version.
+- **#7, #8** **Success**: the row is `offered` or `failed` and the collector
+  reported APPLIED for it (in a report that counts): #8 marks it
+  `served_success`, nothing is pushed. No soak time. Otherwise #7 goes on
+  to #9.
+- **#9** The wanted configuration is worked out as for any poll: resolve,
+  fill in, hash.
+- **#10, #11** **The wanted hash differs from the latest row's** (or there
+  is no row): #11 inserts version n+1 `offered`, with its `rendered_configs`
+  row, and pushes it; a previous row still `offered` becomes `superseded`.
+  Exception: a collector with no rows that already reports APPLIED for the
+  wanted hash gets version 1 as `served_success` and no push (its served
+  pointer and marker reconcile as before). **This keeps an upgrade from
+  pushing every collector.** A configuration FAILED or APPLYING at the
+  upgrade doesn't take the exception.
+- **#12, #13** **The latest row is `rolled_back`**: #13 pushes the target
+  again unless the collector reports its hash. **It is `failed`**: #13 pushes
+  the row's configuration again, asking for the full state, at most every
+  3 minutes since its `pushed_at`. The supervisor sees an unchanged
+  configuration and answers APPLIED at once without a restart: #7 then marks
+  a recovered collector a success, and one still crash-looping is turned
+  into failed by the health gate again, changing nothing.
+- **#14, #15** The collector reports the latest row's hash in a report that
+  counts for it, or the row is `served_success`: #15, nothing to push.
+- **#16** **Otherwise** (the latest row is `offered` or `served_success` and
+  the collector reports another hash: a lost push, a stale report): the
+  latest is pushed again, asking for the full state, on every poll that gets
+  here, to an agent that reports its configuration status (capability
+  `ReportsRemoteConfig`, `0x1000`, **and** a stored `effective_sha256`). Its
+  answer reports the latest hash, and #14 ends it. Any other agent is pushed
+  once and then treated as served.
+
+A poll that inserts n+1 while the latest row is `offered` makes that row
+`superseded` in the same statement, in every mode. Nothing but the history
+itself reads it.
 
 A rollback doesn't move `served_*`: they keep pointing at the version that
 failed, so its served version and stamp still match what resolves and the
@@ -373,31 +380,37 @@ and repeated pushes of a failing configuration leave it crash-looping on it.
 So the server records what the supervisor did, and never pushes an `offered`
 row twice.
 
-1. **Read** the reported status and hash and the latest row, as above.
-2. **The latest row is `offered` and a status was recorded since its push**
-   (strictly after `pushed_at`):
-   - APPLIED for its hash: it becomes `served_success`, nothing is pushed.
-   - **APPLIED for another hash: the supervisor rolled back.** The row becomes
-     `rolled_back`, nothing is pushed. A hash no row has is still a rollback.
-   - FAILED for its hash, or still APPLYING: go on. The row stays `offered`,
-     the restore follows and its APPLIED marks the row on a later poll. Going
-     on still delivers a configuration published meanwhile, which a collector
-     whose supervisor couldn't restore would otherwise never get; such a row
-     stays `offered` and the collector shows `failed` from its status.
-3. **The wanted configuration** is worked out as above.
-4. **The wanted hash differs from the latest row's** (or there is no row):
-   version n+1 `offered` is inserted and pushed, with the version-1
-   exception above.
-5. **The latest row is `rolled_back` or `failed`**: nothing is pushed, ever.
-   Only a retry or a new configuration tries again.
-6. **The collector reports the latest row's hash** (a report that counts, or
-   the row is `served_success`): nothing to push.
-7. **The latest row is `offered` and already pushed**: no answer yet. The
-   server asks for the full state, with no configuration, under the
-   `full_state_requested_at` / `FullStateInterval` guard (at most every
-   3 minutes), and never pushes it again, because it may be the one failing.
-8. **Otherwise** (a retry not yet pushed, or a `served_success` row the
-   collector no longer runs): the row is pushed, asking for the full state.
+Each step carries its number in
+[supervisor-rollback-workflow.drawio](workflows/supervisor-rollback-workflow.drawio).
+
+- **#1, #2** The collector polls. The reported status and hash (this
+  message's, else the stored ones) and the latest row are read, as above.
+- **#3–#6** **The latest row is `offered` and a status was recorded since its
+  push** (strictly after `pushed_at`); #4 asks what it reported:
+  - APPLIED for its hash: #5 marks it `served_success`, nothing is pushed.
+  - **APPLIED for another hash: the supervisor rolled back.** #6 marks the
+    row `rolled_back`, nothing is pushed. A hash no row has is still a
+    rollback.
+  - FAILED for its hash, or still APPLYING: go on to #7. The row stays
+    `offered`, the restore follows and its APPLIED marks the row on a later
+    poll. Going on still delivers a configuration published meanwhile, which
+    a collector whose supervisor couldn't restore would otherwise never get;
+    such a row stays `offered` and the collector shows `failed` from its
+    status.
+- **#7** The wanted configuration is worked out as above.
+- **#8, #9** **The wanted hash differs from the latest row's** (or there is no
+  row): #9 inserts version n+1 `offered` and pushes it, with the same
+  version-1 exception and `superseded` as the other flow.
+- **#10, #11** **The latest row is `rolled_back` or `failed`**: #11, nothing
+  is pushed, ever. Only a retry or a new configuration tries again.
+- **#12, #13** **The collector reports the latest row's hash** (a report
+  that counts, or the row is `served_success`): #13, nothing to push.
+- **#14, #15** **The latest row is `offered` and already pushed**: no answer
+  yet. #15 asks for the full state, with no configuration, under the
+  `full_state_requested_at` / `FullStateInterval` guard (at most every
+  3 minutes), and never pushes it again, because it may be the one failing.
+- **#16** **Otherwise** (a retry not yet pushed, or a `served_success` row the
+  collector no longer runs): the row is pushed, asking for the full state.
 
 There is no stuck-APPLYING timer: the supervisor's `config_apply_timeout`
 does that. Who rolled a collector back is read from its fleet's mode.
@@ -419,7 +432,7 @@ supervisor 0.157.0 or later.
 `POST …/fleets/{f}/collectors/{c}/retry` inserts version n+1 with the latest
 row's hash, `offered` and never pushed, when that row is `rolled_back` or
 `failed` (else `409` `collector_not_retryable`). The next poll pushes it once
-(step 10 above, step 8 of the supervisor flow), and it succeeds or rolls back
+(#16 of either flow), and it succeeds or rolls back
 like any `offered` row. It is the only history write outside a poll. A retry
 and a poll inserting n+1 at once are settled by the unique version: the loser
 reads again, and the poll's own report is still written.
