@@ -179,10 +179,12 @@ const (
 	// reported since it was served, or it reports applying.
 	Pending Sync = "pending"
 	// RolledBack: not pending, and the collector's latest history row is
-	// rolled_back (the server's rollback or the supervisor's own).
+	// rolled_back (the server's rollback or the supervisor's own), unless
+	// it reports failing on what it rolled back to (Failed).
 	RolledBack Sync = "rolled_back"
 	// Failed: what resolves was served, and the collector reports failing to
-	// apply it since, or its latest history row is failed.
+	// apply it since, or its latest history row is failed, or it was
+	// rolled back and reports failing on its rollback target.
 	Failed Sync = "failed"
 	// Drifted: what resolves was served, and the collector reports applied
 	// on another hash since.
@@ -201,7 +203,10 @@ const (
 //     than the resolved one; when its served-variables marker is below the
 //     wanted stamp, resolved.VariablesStamp (no marker counts as 0); or
 //     when it hasn't reported since it was served;
-//  3. its latest history row is rolled_back: RolledBack;
+//  3. its latest history row is rolled_back: Failed when it reports
+//     failing on another hash than the served one (its rollback target
+//     failed; served_* still name the version rolled back, so a FAILED for
+//     the served hash is the failure that rolled it back), else RolledBack;
 //  4. its latest history row is failed, or it reports failing: Failed (a
 //     history failed reads failed whatever it reported since);
 //  5. it reports applied: InSync on the served hash (the filled-in bytes'),
@@ -218,6 +223,10 @@ func SyncOf(resolved Resolution, c Collector) Sync {
 		c.ServedAt == nil || c.EffectiveAt == nil || c.EffectiveAt.Before(*c.ServedAt):
 		return Pending
 	case c.HistoryStatus != nil && *c.HistoryStatus == HistoryRolledBack:
+		if c.EffectiveStatus != nil && *c.EffectiveStatus == StatusFailed && c.EffectiveSHA256 != nil &&
+			c.ServedSHA256 != nil && *c.EffectiveSHA256 != *c.ServedSHA256 {
+			return Failed
+		}
 		return RolledBack
 	case c.HistoryStatus != nil && *c.HistoryStatus == HistoryFailed:
 		return Failed

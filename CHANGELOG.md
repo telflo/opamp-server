@@ -16,7 +16,8 @@ do. Each release's binaries, image and chart are on its
   is then only recorded.
 - **Breaking:** a collector's sync can be `rolledBack` (the API, and a
   required `rolledBack` count in the fleet summaries): its latest
-  configuration failed and it went back to an earlier one. A client that
+  configuration failed and it went back to an earlier one. One that then
+  fails on that earlier configuration too reads `failed`. A client that
   validates the sync values strictly must accept `rolledBack` before 0.4.0
   is deployed; telflo must ship that first.
 - **Breaking:** `DELETE …/configurations/{c}/publications` is removed:

@@ -1820,6 +1820,8 @@ var summariesStatement = `
 	                or coalesce(c.served_variables_stamp, 0) <` + fleetsWanted.stamp + `
 	                or c.served_at is null or c.effective_at is null
 	                or c.effective_at < c.served_at then 'pending'
+	              when h.history_status = 'rolled_back' and c.effective_status = 'failed'
+	                and c.effective_sha256 <> c.served_sha256 then 'failed'
 	              when h.history_status = 'rolled_back' then 'rolled_back'
 	              when h.history_status = 'failed' or c.effective_status = 'failed' then 'failed'
 	              when c.effective_status = 'applied' and c.effective_sha256 = c.served_sha256 then 'in_sync'

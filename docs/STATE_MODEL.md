@@ -611,7 +611,9 @@ if nothing resolves:                                   unassigned
 if never served, or served another published version than the resolved one,
    or served_variables_stamp (0 when null) < the wanted stamp,
    or no report since it was served (effective_at < served_at):   pending
-if the latest config_hist row is rolled_back:          rolled_back
+if the latest config_hist row is rolled_back:
+    effective_status == failed
+    and effective_sha256 != served_sha256 ?            failed : rolled_back
 if the latest config_hist row is failed,
    or effective_status == failed:                      failed
 if effective_status == applied:

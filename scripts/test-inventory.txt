@@ -106,8 +106,8 @@ github.com/telflo/opamp-server/handlers TestAReconcileRecordsItsMarker
 github.com/telflo/opamp-server/handlers TestARecreatedOrganizationIsNeverServedThePreviousIncarnationsValues
 github.com/telflo/opamp-server/handlers TestARenderOverOneMiBIsNotPushedAndRecordsOneErrorRow
 github.com/telflo/opamp-server/handlers TestAReplicaHasItsOwnVariablesCache
-github.com/telflo/opamp-server/handlers TestARolledBackCollectorRunningItsTargetReadsNoTarget
 github.com/telflo/opamp-server/handlers TestARollbackPushLostAfterTheFleetSwitchesToNoRollbackIsPushedAgain
+github.com/telflo/opamp-server/handlers TestARolledBackCollectorRunningItsTargetReadsNoTarget
 github.com/telflo/opamp-server/handlers TestARotatedTokenInItsGraceIsPushedTheNewestOne
 github.com/telflo/opamp-server/handlers TestASteadyPollIsOneStoreCall
 github.com/telflo/opamp-server/handlers TestAStoreFailureAnswers503
@@ -494,6 +494,8 @@ github.com/telflo/opamp-server/store/collectors TestBulkPinPinsTheFleetsCollecto
 github.com/telflo/opamp-server/store/collectors TestBulkPinRacingAGroupsDeleteDoesNotDeadlock
 github.com/telflo/opamp-server/store/collectors TestBulkPinSetsTheVariableGroupWithOneStamp
 github.com/telflo/opamp-server/store/collectors TestCleanupDeletesErrorsBeforeTheCutoffAcrossOrganizations
+github.com/telflo/opamp-server/store/collectors TestCleanupKeepsTenRowsAndTheNewestSuccess
+github.com/telflo/opamp-server/store/collectors TestCleanupTrimsAHistoryOfSeveralBatches
 github.com/telflo/opamp-server/store/collectors TestClearingAPinsVariableGroupReturnsTheCollectorToItsGroups
 github.com/telflo/opamp-server/store/collectors TestConcurrentRecordErrorsKeepExactlyTheNewestHundred
 github.com/telflo/opamp-server/store/collectors TestEnrollCountsTheCapAndADeleteFreesASlot
@@ -754,5 +756,3 @@ github.com/telflo/opamp-server/tokens TestEveryAcceptedKeyAndOnlyThoseRead
 github.com/telflo/opamp-server/tokens TestMintAndReadRoundTrip
 github.com/telflo/opamp-server/tokens TestNewKeyringFromBytesWipesTheSettings
 github.com/telflo/opamp-server/tokens TestNewKeyringRefusesAnEmptyKey
-github.com/telflo/opamp-server/store/collectors TestCleanupKeepsTenRowsAndTheNewestSuccess
-github.com/telflo/opamp-server/store/collectors TestCleanupTrimsAHistoryOfSeveralBatches

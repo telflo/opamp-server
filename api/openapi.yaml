@@ -3607,8 +3607,10 @@ components:
         was last seen (online under 60 seconds, warning under 120, unknown
         under 300, offline from then on); sync `unassigned` with nothing
         resolved, `pending` until what resolves is served and reported on,
-        then `rolledBack` when its latest config history row is a rollback,
-        `failed` when that row failed or the collector reports failing, else
+        then `rolledBack` when its latest config history row is a rollback
+        (but `failed` when it reports failing on the configuration it rolled
+        back to), `failed` when that row failed or the collector reports
+        failing, else
         `inSync` or `drifted` (applied on another hash).
       additionalProperties: false
       required: [id, instanceUid, name, fleetId, groupId, pin, pinnedVariableGroupId, resolution, served, effective, reported,
