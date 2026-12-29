@@ -5,7 +5,7 @@ act when you upgrade; [docs/upgrading.md](docs/upgrading.md) says what to
 do. Each release's binaries, image and chart are on its
 [GitHub release](https://github.com/telflo/opamp-server/releases).
 
-## 0.4.0 (unreleased)
+## 0.4.0 (2026-12-29)
 
 - **Breaking:** every existing fleet defaults to the `telflo_rollback` mode, so
   rollbacks are on from this release: on a collector's first failure the
