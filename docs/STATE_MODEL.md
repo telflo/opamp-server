@@ -85,7 +85,7 @@ group it didn't name. A description naming no group is refused `403`
 (outcome `no_group`) too, never enrolled into the Default group.
 
 The description also carries the install's claim about rollback, the
-non-identifying attribute `telflo.automatic_config_rollback` (the string
+non-identifying attribute `telflo.supervisor_rollback` (the string
 `true`), beside the setting `agent.automatic_config_rollback` that the
 supervisor never sends. A new collector is enrolled only when the claim
 matches its fleet's mode ([Rollback](#rollback)): a refusal is `403`, outcome
@@ -272,7 +272,7 @@ the collectors with its token. A fixed mode keeps each fleet's history to
 one flow: a `no_rollback` fleet never has a `rolled_back` row, and a
 `supervisor_rollback` fleet's installs always carry the supervisor's setting.
 So a new collector is enrolled only when its description's
-`telflo.automatic_config_rollback` agrees with its fleet:
+`telflo.supervisor_rollback` agrees with its fleet:
 
 | Fleet | Attribute | Result |
 |---|---|---|

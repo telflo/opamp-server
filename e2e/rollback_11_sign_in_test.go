@@ -10,7 +10,7 @@ import (
 )
 
 // Enrollment checks a new collector's rollback claim (the non-identifying
-// attribute telflo.automatic_config_rollback, which a supervisor that rolls
+// attribute telflo.supervisor_rollback, which a supervisor that rolls
 // back itself carries) against its fleet's mode (docs/STATE_MODEL.md): only
 // a supervisor_rollback fleet takes the claim, and only it requires it. Every
 // combination of mode and claim, one collector at a time.
@@ -45,7 +45,7 @@ func Test19_SignIn_RollbackClaimMustMatchFleetMode(t *testing.T) {
 
 	kinds := []struct{ name, file, says string }{
 		{"plain", "", "a supervisor without its own rollback (no claim)"},
-		{"self-rollback", "supervisor-rollback.yaml", "a supervisor that rolls back itself (claims telflo.automatic_config_rollback)"},
+		{"self-rollback", "supervisor-rollback.yaml", "a supervisor that rolls back itself (claims telflo.supervisor_rollback)"},
 	}
 	for _, m := range modes {
 		for _, k := range kinds {

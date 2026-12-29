@@ -32,7 +32,7 @@ agent:
       telflo.collector_group_id: ${env:COLLECTOR_GROUP_ID}
       # The install's claim, which a supervisor_rollback fleet requires
       # (docs/STATE_MODEL.md): the supervisor never sends its setting.
-      telflo.automatic_config_rollback: "true"
+      telflo.supervisor_rollback: "true"
 
 storage:
   directory: /var/lib/opampsupervisor

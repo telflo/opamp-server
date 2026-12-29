@@ -533,7 +533,7 @@ func withGroup(id uuid.UUID) msgOption {
 }
 
 // withRollbackDeclared makes the description declare
-// telflo.automatic_config_rollback=true, keeping its other attributes (the
+// telflo.supervisor_rollback=true, keeping its other attributes (the
 // supervisor's own rollback is on).
 func withRollbackDeclared() msgOption {
 	return func(m *protobufs.AgentToServer) {

@@ -98,7 +98,7 @@ carries its agent description, which a supervisor sends only in its full state.
 A poll without one is answered `200`, asking for the full state. **The
 description must name its group** (`telflo.collector_group_id`): one naming
 none is refused `403` (outcome `no_group`), never enrolled into the Default
-group. Its `telflo.automatic_config_rollback` attribute must also agree with
+group. Its `telflo.supervisor_rollback` attribute must also agree with
 its fleet's rollback mode, or it is refused `403` (outcome
 `rollback_mode_mismatch`): `true` for a `supervisor_rollback` fleet, absent
 or not `true` for any other ([STATE_MODEL.md](STATE_MODEL.md#rollback)). An organization's collector cap (`maxCollectors`) refuses a new

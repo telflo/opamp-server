@@ -40,7 +40,7 @@ the image or the chart.
   0.4.0. In a `supervisor_rollback` fleet the supervisor restores its own
   saved configuration, and the server records the rollback.
 - **Your client must accept the `rolledBack` sync value** and its count in
-  the fleet summaries before you deploy: telflo ships that first.
+  the fleet summaries before you deploy.
 - **`DELETE …/configurations/{c}/publications` is gone.** Delete a
   publication with `DELETE …/publications/{p}`.
 - **During the rollout**, while old and new pods both answer, an old pod can
@@ -48,7 +48,7 @@ the image or the chart.
 - **For a `supervisor_rollback` fleet**, the installs need supervisor 0.157.0
   or later with `agent.automatic_config_rollback: true`, a
   `config_apply_timeout` of about 30 s, and the attribute
-  `telflo.automatic_config_rollback: true` in the agent description:
+  `telflo.supervisor_rollback: true` in the agent description:
   enrollment refuses a collector whose attribute disagrees with its fleet.
   The supervisor protects a collector only from the first configuration
   applied after the setting is on.

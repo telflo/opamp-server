@@ -13,10 +13,11 @@ do. Each release's binaries, image and chart are on its
   never offers the failed one again until a new configuration or a retry.
   A fleet's mode can't be changed: to keep the old behaviour, create a
   fleet with `{"configRollback": "no_rollback"}` and enroll its collectors
-  with that fleet's token; a failure is only recorded in this mode. Since 
-  rollback returns a collector to a previous working configuration, collectors 
-  that have no history for rollback (a new ollector receiving its first deployment
-  for example) will fail to rollback if an error occurs.
+  with that fleet's token; a failure is only recorded in this mode. A
+  rollback returns a collector to a configuration it ran successfully, so
+  a collector with no such history (a new collector's first configuration,
+  or the first push after the upgrade) isn't rolled back: it reads
+  `failed`.
 - **Breaking:** a collector's sync can be `rolledBack` (the API, and a
   required `rolledBack` count in the fleet summaries): its latest
   configuration failed and it went back to an earlier one. One that then
@@ -28,9 +29,11 @@ do. Each release's binaries, image and chart are on its
   publication at a time with `DELETE …/publications/{p}`, still refused
   `409` `publication_in_use` while a group or a collector uses it.
 - **Breaking:** enrollment refuses (`403`) a new collector whose
-  `telflo.automatic_config_rollback` attribute doesn't match its fleet's
-  mode: `true` is required for a `supervisor_rollback` fleet and refused
-  for the others.
+  `telflo.supervisor_rollback` attribute disagrees with its fleet's mode:
+  `true` is required in a `supervisor_rollback` fleet and refused in the
+  others. A missing attribute counts as `false`, so `telflo_rollback` and
+  `no_rollback` collectors don't need it. Collectors already enrolled are
+  never checked, so collectors from 0.3.x keep polling.
 - **Breaking:** the `opamp.outcome` span attribute's values changed on the
   poll: `config_redelivered` is gone, and `config_rolled_back`,
   `rollback_target_pushed`, `config_repushed`, `config_marked_failed`,

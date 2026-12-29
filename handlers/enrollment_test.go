@@ -12,7 +12,7 @@ import (
 )
 
 // Enrollment compares the collector's declaration of its own rollback
-// (telflo.automatic_config_rollback) with the fleet's mode: only a
+// (telflo.supervisor_rollback) with the fleet's mode: only a
 // supervisor_rollback fleet's collectors declare it. A mismatch is a 403
 // and no collector row; a collector already enrolled is never checked
 // again.
