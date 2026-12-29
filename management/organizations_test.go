@@ -367,7 +367,6 @@ func TestEveryPublicationRouteAnswersOrganizationNotFoundFirst(t *testing.T) {
 			{"list", http.MethodGet, listTarget(orgC, "?configurationId="+configurationA), "", nil},
 			{"list without configurationId", http.MethodGet, listTarget(orgC, ""), "", nil},
 			{"list with a bad limit and cursor", http.MethodGet, listTarget(orgC, "?configurationId=x&limit=0&cursor=y"), "", nil},
-			{"DELETE a configuration's", http.MethodDelete, configurationTarget(orgC, configurationA), "", nil},
 		} {
 			got := call(s, c.method, c.target, c.payload, c.contentType)
 			if got.Code != http.StatusNotFound || got.Body.String() != organizationNotFoundBody {
@@ -378,14 +377,10 @@ func TestEveryPublicationRouteAnswersOrganizationNotFoundFirst(t *testing.T) {
 		expectStatus(t, "POST C", postOrganization(s, createBody(orgC, "C")), http.StatusCreated)
 		expectError(t, "GET the POST's publication", call(s, http.MethodGet, publicationTarget(orgC, publicationA), nil, ""),
 			http.StatusNotFound, codeNotFound, messageNotFound)
-		expectStatus(t, "DELETE a configuration's, registered", call(s, http.MethodDelete, configurationTarget(orgC, configurationA), nil, ""),
-			http.StatusNoContent)
 
 		// Path ids are read first.
 		expectError(t, "a non-UUID publication id under an unregistered organization",
 			call(s, http.MethodGet, publicationTarget(orgB, "x"), nil, ""), http.StatusBadRequest, codeInvalidRequest, "publicationId must be a UUID.")
-		expectError(t, "a non-UUID configuration id under an unregistered organization",
-			call(s, http.MethodDelete, configurationTarget(orgB, "x"), nil, ""), http.StatusBadRequest, codeInvalidRequest, "configurationId must be a UUID.")
 	})
 }
 
@@ -427,7 +422,6 @@ func TestAFailingRegistryIs500WithoutDetail(t *testing.T) {
 		{http.MethodGet, publicationTarget(orgA, publicationA), nil},
 		{http.MethodDelete, publicationTarget(orgA, publicationA), nil},
 		{http.MethodGet, listTarget(orgA, "?configurationId="+configurationA), nil},
-		{http.MethodDelete, configurationTarget(orgA, configurationA), nil},
 	}
 	for _, request := range requests {
 		got := call(s, request.method, request.target, request.payload, jsonType)

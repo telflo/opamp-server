@@ -5,6 +5,59 @@ act when you upgrade; [docs/upgrading.md](docs/upgrading.md) says what to
 do. Each release's binaries, image and chart are on its
 [GitHub release](https://github.com/telflo/opamp-server/releases).
 
+## 0.4.0 (2026-12-29)
+
+- **Breaking:** every existing fleet defaults to the `telflo_rollback` mode, so
+  rollbacks are on from this release: on a collector's first failure the
+  server pushes the last configuration that collector ran successfully, and
+  never offers the failed one again until a new configuration or a retry.
+  A fleet's mode can't be changed: to keep the old behaviour, create a
+  fleet with `{"configRollback": "no_rollback"}` and enroll its collectors
+  with that fleet's token; a failure is only recorded in this mode. A
+  rollback returns a collector to a configuration it ran successfully, so
+  a collector with no such history (a new collector's first configuration,
+  or the first push after the upgrade) isn't rolled back: it reads
+  `failed`.
+- **Breaking:** a collector's sync can be `rolledBack` (the API, and a
+  required `rolledBack` count in the fleet summaries): its latest
+  configuration failed and it went back to an earlier one. One that then
+  fails on that earlier configuration too reads `failed`. A client that
+  validates the sync values strictly must accept `rolledBack` before 0.4.0
+  is deployed.
+- **Breaking:** `DELETE …/configurations/{c}/publications` is removed:
+  publications are history, which a rollback rebuilds from. Delete one
+  publication at a time with `DELETE …/publications/{p}`, still refused
+  `409` `publication_in_use` while a group or a collector uses it.
+- **Breaking:** enrollment refuses (`403`) a new collector whose
+  `telflo.supervisor_rollback` attribute disagrees with its fleet's mode:
+  `true` is required in a `supervisor_rollback` fleet and refused in the
+  others. A missing attribute counts as `false`, so `telflo_rollback` and
+  `no_rollback` collectors don't need it. Collectors already enrolled are
+  never checked, so collectors from 0.3.x keep polling.
+- **Breaking:** the `opamp.outcome` span attribute's values changed on the
+  poll: `config_redelivered` is gone, and `config_rolled_back`,
+  `rollback_target_pushed`, `config_repushed`, `config_marked_failed`,
+  `supervisor_rolled_back`, `history_conflict` and `rollback_mode_mismatch`
+  are new. A dashboard or alert keyed on `config_redelivered` must change.
+- A fleet has a `configRollback`: `telflo_rollback` (the default),
+  `no_rollback` or `supervisor_rollback` (the supervisor rolls back itself,
+  and the server records it; it needs opampsupervisor 0.157.0 or later,
+  the first with `agent.automatic_config_rollback`). It is chosen when the
+  fleet is created and fixed for the fleet's life: a `PATCH` that names it
+  is refused `400`. See [docs/STATE_MODEL.md](docs/STATE_MODEL.md#rollback).
+- A collector's `effective` has a `publication`: the published version it
+  runs (`id`, `configuration`, `version`), or null when unknown. After a
+  rollback it names the version rolled back to, while `resolution` and
+  `served` still name the one assigned.
+- `POST …/fleets/{f}/collectors/{c}/retry` offers a rolled-back or failed
+  configuration again. Until the collector's next poll sends it, the
+  collector reads `pending`.
+- A `failed` configuration is re-sent at most every 3 minutes, as a stuck
+  failed collector was; a rolled-back one never gets the failing
+  configuration again.
+- Schema 14: `config_hist`, `rendered_configs` and `fleets.config_rollback`
+  (additive).
+
 ## 0.3.3 (2026-12-14)
 
 - Built with Go 1.27.5, which fixes vulnerabilities in Go 1.27.4's

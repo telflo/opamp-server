@@ -51,7 +51,7 @@ func (s *Server) registerFleets() {
 }
 
 // createFleet is POST …/fleets with {"id"?, "label", "type",
-// "rotateExpiresAt", "actor"}: 201 with the fleet, its Default group and
+// "configRollback"?, "rotateExpiresAt", "actor"}: 201 with the fleet, its Default group and
 // both tokens' bearers, made in one transaction; 200 with the fleet alone
 // when the organization already holds this id with this label and type (a
 // safe retry: reveal the bearers); 409 fleet_conflict for an id taken
@@ -223,7 +223,8 @@ func (s *Server) getFleet(w http.ResponseWriter, r *http.Request) {
 
 // updateFleet is PATCH …/fleets/{fleetId} with {"label"?, "status"?}, at
 // least one: 200 with the fleet (updatedAt moves only when something
-// changed), 404, or 409 fleet_label_taken.
+// changed), 404, or 409 fleet_label_taken. configRollback is fixed when the
+// fleet is created: a body that names it is refused 400.
 func (s *Server) updateFleet(w http.ResponseWriter, r *http.Request) {
 	organizationID, fleetID, ok := s.organizationAndFleet(w, r)
 	if !ok {

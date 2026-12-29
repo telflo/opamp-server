@@ -19,9 +19,10 @@ import (
 	"github.com/telflo/opamp-server/telemetry"
 )
 
-// Postgres is the Store `serve` uses, on opamp_server.collector_instances
-// and collector_errors (reading organizations, fleets, collector_groups and
-// publications), as telflo_opamp_server with its grants. Every
+// Postgres is the Store `serve` uses, on opamp_server.collector_instances,
+// collector_errors, config_hist and rendered_configs (reading
+// organizations, fleets, collector_groups and publications), as
+// telflo_opamp_server with its grants. Every
 // statement names the schema, and every query filters on organization_id
 // first, but Cleanup's, which runs across organizations by its nature.
 //
@@ -48,7 +49,8 @@ import (
 // fleet's, so each queues behind them, or they behind it, and never
 // deadlocks with them. Poll and Report are single statements that lock the
 // collector's row and then key-share what a changed key names (a token, a
-// published version). An organization's or a fleet's delete locks its
+// published version); Report's history write locks the collector's row
+// before its config_hist rows, as a delete's cascade does. An organization's or a fleet's delete locks its
 // collectors (in id order) before its cascade deletes any of those, so it
 // waits for a poll or a report, or they for it; one racing a published
 // version's delete may still be refused 40P01, which the agent side answers
@@ -90,18 +92,21 @@ var _ Store = (*Postgres)(nil)
 
 // The constraints whose refusals are answers, and their SQLSTATEs.
 const (
-	nameUniqueKey            = "uq_collector_instances_organization_id_name"
-	groupForeignKey          = "fk_collector_instances_collector_group"
-	fleetForeignKey          = "fk_collector_instances_fleet"
-	tokenForeignKey          = "fk_collector_instances_enrollment_token"
-	pinnedPublicationKey     = "fk_collector_instances_pinned_publication"
-	servedPublicationKey     = "fk_collector_instances_served_publication"
-	pinnedVariableGroupKey   = "fk_collector_instances_pinned_variable_group"
-	errorCollectorForeignKey = "fk_collector_errors_collector_instance"
-	attributesCheck          = "ck_collector_instances_reported_attributes_bounded"
-	foreignKeyViolation      = "23503"
-	uniqueViolation          = "23505"
-	checkViolation           = "23514"
+	nameUniqueKey              = "uq_collector_instances_organization_id_name"
+	groupForeignKey            = "fk_collector_instances_collector_group"
+	fleetForeignKey            = "fk_collector_instances_fleet"
+	tokenForeignKey            = "fk_collector_instances_enrollment_token"
+	pinnedPublicationKey       = "fk_collector_instances_pinned_publication"
+	servedPublicationKey       = "fk_collector_instances_served_publication"
+	pinnedVariableGroupKey     = "fk_collector_instances_pinned_variable_group"
+	errorCollectorForeignKey   = "fk_collector_errors_collector_instance"
+	attributesCheck            = "ck_collector_instances_reported_attributes_bounded"
+	historyPrimaryKey          = "config_hist_pkey"
+	historyCollectorForeignKey = "fk_config_hist_collector_instance"
+	recipePublicationKey       = "fk_rendered_configs_publication"
+	foreignKeyViolation        = "23503"
+	uniqueViolation            = "23505"
+	checkViolation             = "23514"
 )
 
 // How many names Enroll tries: petnames of two words, then of three.
@@ -139,6 +144,26 @@ func selectList(alias string, lean bool) string {
 	return strings.Join(parts, ", ")
 }
 
+// latestHistoryJoin joins, as lh, the newest config_hist row of the
+// collector the alias names: its status (history_status) and whether it
+// is a retry not yet sent (awaiting_push: offered, never pushed). One seek
+// of the primary key, backwards; nulls without rows. List, Get and the
+// summaries read it (for the sync); the poll reads the row itself, so
+// selectList doesn't carry it.
+func latestHistoryJoin(alias string) string {
+	return strings.ReplaceAll(`
+		left join lateral (
+		  select x.status as history_status, x.status = 'offered' and x.pushed_at is null as awaiting_push
+		    from opamp_server.config_hist x
+		   where x.organization_id = A.organization_id and x.collector_instance_id = A.id
+		   order by x.version desc
+		   limit 1) lh on true`, "A.", alias+".")
+}
+
+// latestHistoryColumns are what latestHistoryJoin joins, as scanListed
+// reads them.
+const latestHistoryColumns = `lh.history_status, coalesce(lh.awaiting_push, false)`
+
 // resolutionJoins joins what resolves for the collector the alias names:
 // its pinned published version, else its group's assigned published
 // version. The group is joined for every collector, since its variable
@@ -169,6 +194,23 @@ func resolutionColumns(alias string) string {
 		g.variable_group_id,
 		coalesce(g.variable_group_stamp, 0)`, "A.", alias+".")
 }
+
+// runningJoins joins the published version the collector the alias names
+// runs (Running): the served pointer's when it runs the served bytes, else
+// the recipe's of the hash it runs. Two seeks of primary keys.
+func runningJoins(alias string) string {
+	return strings.ReplaceAll(`
+		left join opamp_server.rendered_configs er
+		       on er.organization_id = A.organization_id and er.config_hash = A.effective_sha256
+		left join opamp_server.publications ep
+		       on ep.organization_id = A.organization_id
+		      and ep.id = coalesce(case when A.effective_sha256 = A.served_sha256 then A.served_publication_id end,
+		                           er.publication_id)`, "A.", alias+".")
+}
+
+// runningColumns are what runningJoins join, null for none.
+const runningColumns = `
+		ep.id, ep.configuration_id, ep.configuration_name, ep.version_id, ep.version_number, ep.version_label`
 
 // nilKey is a missing variable group's key in combos: the nil UUID, which
 // no variable group has, so keys compare with = (never `is not distinct
@@ -438,10 +480,15 @@ func (s *Postgres) enroll(ctx context.Context, tx pgx.Tx, e Enrollment, desired 
 // a replica whose clock is behind keeps the later time). The resolution
 // answers the SHA-256, never the YAML (not detoasted), and the group's
 // variable group; the organization's row answers its counter and its
-// generation (the variables cache's key), all in the same one statement.
+// generation (the variables cache's key), and the collector's newest
+// config_hist row (by the primary key, backwards: one index seek), all in
+// the same one statement. Only when that row is rolled_back, the rollback
+// target's hash too, when $7 (rollbackTargetStatement's row: the CASE
+// evaluates its subquery for that row alone), so a collector running its target reads
+// nothing more.
 //
 //	$1 organization, $2 instance uid, $3 token, $4 the token's fleet,
-//	$5 now, $6 now less HeartbeatCoalesce
+//	$5 now, $6 now less HeartbeatCoalesce, $7 whether the poll reads targets
 var pollStatement = `
 	with before as (
 	  select ` + selectList("c", true) + `
@@ -457,9 +504,26 @@ var pollStatement = `
 	)
 	select ` + selectList("b", false) + `,
 	       exists (select 1 from touched),` + resolutionColumns("b") + `,
-	       o.variables_revision, o.generation
+	       o.variables_revision, o.generation,
+	       h.version, h.config_hash, h.status, h.pushed_at,
+	       case when $7 and h.status = 'rolled_back' then (
+	         select t.config_hash
+	           from opamp_server.config_hist t
+	           join opamp_server.rendered_configs r
+	             on r.organization_id = t.organization_id and r.config_hash = t.config_hash
+	          where t.organization_id = b.organization_id and t.collector_instance_id = b.id
+	            and t.version < h.version and t.status = 'served_success'
+	          order by t.version desc
+	          limit 1) end
 	  from before b
-	  join opamp_server.organizations o on o.id = b.organization_id` + resolutionJoins("b")
+	  join opamp_server.organizations o on o.id = b.organization_id` + resolutionJoins("b") + `
+	  left join lateral (
+	    select x.version, x.config_hash, x.status, x.pushed_at
+	      from opamp_server.config_hist x
+	     where x.organization_id = b.organization_id and x.collector_instance_id = b.id
+	     order by x.version desc
+	     limit 1
+	  ) h on true`
 
 // Poll runs pollStatement.
 func (s *Postgres) Poll(ctx context.Context, p PollRequest) (r PollResult, err error) {
@@ -467,18 +531,23 @@ func (s *Postgres) Poll(ctx context.Context, p PollRequest) (r PollResult, err e
 	defer func() { end(err) }()
 	now := at(p.At)
 	rows, err := s.pool.Query(ctx, pollStatement,
-		p.OrganizationID, p.InstanceUID, p.TokenID, p.FleetID, now, now.Add(-HeartbeatCoalesce))
+		p.OrganizationID, p.InstanceUID, p.TokenID, p.FleetID, now, now.Add(-HeartbeatCoalesce), p.ReadsTargets)
 	if err != nil {
 		return PollResult{}, fmt.Errorf("collectors: poll: %w", err)
 	}
 	r, err = pgx.CollectExactlyOneRow(rows, func(row pgx.CollectableRow) (PollResult, error) {
 		var r PollResult
-		resolution := resolutionScan{}
-		c, err := scanCollector(row, append(append([]any{&r.Touched}, resolution.dest()...), &r.VariablesRevision, &r.OrganizationGeneration)...)
+		resolution, latest := resolutionScan{}, latestScan{}
+		dest := append(append([]any{&r.Touched}, resolution.dest()...), &r.VariablesRevision, &r.OrganizationGeneration)
+		c, err := scanCollector(row, append(append(dest, latest.dest()...), &r.TargetSHA256)...)
 		if err != nil {
 			return PollResult{}, err
 		}
-		r.Found, r.Collector, r.Resolution = true, c, resolution.result()
+		r.Found, r.Collector, r.Resolution, r.LastOffered = true, c, resolution.result(), latest.result()
+		if r.LastOffered != nil {
+			r.Collector.HistoryStatus = &r.LastOffered.Status
+			r.Collector.HistoryAwaitingPush = r.LastOffered.Status == HistoryOffered && r.LastOffered.PushedAt == nil
+		}
 		return r, nil
 	})
 	switch {
@@ -578,27 +647,177 @@ func (s *Postgres) Report(ctx context.Context, r Report) (written bool, err erro
 		// still writes nothing.
 		u.set("served_variables_stamp", "bigint", *r.VariablesStamp)
 	}
-	if len(u.sets) == 0 {
+	history := r.History
+	if history != nil && history.empty() {
+		history = nil
+	}
+	if len(u.sets) == 0 && history == nil {
 		return false, nil
 	}
 
 	ctx, end := telemetry.StartDBSpan(ctx, "collectors.report")
 	defer func() { end(answerOrFailure(err)) }()
-	tag, err := s.pool.Exec(ctx, `
-		update opamp_server.collector_instances
-		   set `+strings.Join(u.sets, ", ")+`
-		 where organization_id = $1 and fleet_id = $2 and id = $3
-		   and (`+strings.Join(u.guards, " or ")+`)`,
-		u.args...)
+	written, err = s.report(ctx, u, history)
+	if errors.Is(err, ErrHistoryConflict) {
+		// Another writer took the version: the report again without its
+		// history write, so the status report is kept, and the conflict
+		// answered (the caller decides again on its next poll).
+		written = false
+		if len(u.sets) > 0 {
+			if written, err = s.report(ctx, u, nil); err != nil {
+				return false, err
+			}
+		}
+		return written, ErrHistoryConflict
+	}
+	return written, err
+}
+
+// report runs Report's statement: the update alone without a history
+// write, else reportStatement.
+func (s *Postgres) report(ctx context.Context, u update, history *HistoryWrite) (bool, error) {
+	var (
+		written bool
+		err     error
+	)
+	if history == nil {
+		var tag pgconn.CommandTag
+		tag, err = s.pool.Exec(ctx, `
+			update opamp_server.collector_instances
+			   set `+strings.Join(u.sets, ", ")+`
+			 where organization_id = $1 and fleet_id = $2 and id = $3
+			   and (`+strings.Join(u.guards, " or ")+`)`,
+			u.args...)
+		written = err == nil && tag.RowsAffected() == 1
+	} else {
+		statement, args, buildErr := reportStatement(u, *history)
+		if buildErr != nil {
+			return false, buildErr
+		}
+		err = s.pool.QueryRow(ctx, statement, args...).Scan(&written)
+	}
 	switch {
-	case isViolation(err, foreignKeyViolation, servedPublicationKey):
+	case isViolation(err, uniqueViolation, historyPrimaryKey):
+		return false, ErrHistoryConflict
+	case isViolation(err, foreignKeyViolation, servedPublicationKey),
+		isViolation(err, foreignKeyViolation, recipePublicationKey):
 		return false, ErrPublicationNotFound
 	case isViolation(err, checkViolation, attributesCheck):
 		return false, invalid("reported attributes")
 	case err != nil:
 		return false, fmt.Errorf("collectors: report: %w", err)
 	}
-	return tag.RowsAffected() == 1, nil
+	return written, nil
+}
+
+// reportStatement is Report's one statement with a history write: data-
+// modifying common table expressions, each run once whatever reads it, then
+// a select of whether any wrote.
+//
+//   - c is the fleet's collector, locked `for no key update` before any
+//     history row (as the update locks it, and as a delete's cascade comes
+//     to its rows after it): no such collector, no history write.
+//   - inserted inserts version After+1; a row of that version (another
+//     writer's) is a unique violation on the primary key, the whole
+//     statement undone: ErrHistoryConflict. recipe stores its recipe,
+//     `on conflict do nothing` (one per hash, the first kept).
+//   - changed sets SetStatus and PushedAt on Version, and makes the row
+//     After superseded when it is still offered after that, in one update
+//     (a row updated twice in one statement keeps one of the two), each row
+//     only when it changes, with changed_at.
+//   - updated is the collector's update, when the report has parts, from c
+//     (its lock first, in any order of evaluation).
+//
+// The arguments continue u's ($1 organization, $2 fleet, $3 collector).
+func reportStatement(u update, h HistoryWrite) (string, []any, error) {
+	args := slices.Clone(u.args)
+	param := func(value any, cast string) string {
+		args = append(args, value)
+		return fmt.Sprintf("$%d::%s", len(args), cast)
+	}
+	now := param(historyAt(h.At), "timestamptz")
+	ctes := []string{`c as (
+	  select organization_id, id
+	    from opamp_server.collector_instances
+	   where organization_id = $1 and fleet_id = $2 and id = $3
+	     for no key update
+	)`}
+	var wrote []string
+
+	var after string
+	if i := h.Insert; i != nil {
+		values, err := i.Recipe.encodedValues()
+		if err != nil {
+			return "", nil, invalid("recipe values")
+		}
+		after = param(i.After, "int")
+		hash := param(i.SHA256, "text")
+		ctes = append(ctes, `inserted as (
+	  insert into opamp_server.config_hist
+	    (organization_id, collector_instance_id, version, config_hash, status, pushed_at, created_at, changed_at)
+	  select c.organization_id, c.id, `+after+` + 1, `+hash+`, `+param(string(i.Status), "text")+`,
+	         `+param(historyAtOrNil(i.PushedAt), "timestamptz")+`, `+now+`, `+now+`
+	    from c
+	  returning organization_id
+	)`, `recipe as (
+	  insert into opamp_server.rendered_configs (organization_id, config_hash, publication_id, "values", created_at)
+	  select i.organization_id, `+hash+`, `+param(i.Recipe.PublicationID, "uuid")+`, `+param(values, "jsonb")+`, `+now+`
+	    from inserted i
+	  on conflict (organization_id, config_hash) do nothing
+	)`)
+		wrote = append(wrote, "inserted")
+	}
+
+	status, pushedAt := "h.status", "h.pushed_at"
+	var versions []string
+	if h.SetStatus != nil || h.PushedAt != nil {
+		version := param(h.Version, "int")
+		versions = append(versions, version)
+		if h.SetStatus != nil {
+			status = "case when h.version = " + version + " then " + param(string(*h.SetStatus), "text") + " else h.status end"
+		}
+		if h.PushedAt != nil {
+			pushedAt = "case when h.version = " + version + " then " + param(historyAt(*h.PushedAt), "timestamptz") +
+				" else h.pushed_at end"
+		}
+	}
+	if h.Insert != nil && h.Insert.After >= 1 {
+		versions = append(versions, after)
+		status = "case when h.version = " + after + " and (" + status + ") = 'offered' then 'superseded' else (" + status + ") end"
+	}
+	if len(versions) > 0 {
+		ctes = append(ctes, `changed as (
+	  update opamp_server.config_hist h
+	     set status = `+status+`, pushed_at = `+pushedAt+`, changed_at = `+now+`
+	    from c
+	   where h.organization_id = c.organization_id and h.collector_instance_id = c.id
+	     and h.version in (`+strings.Join(versions, ", ")+`)
+	     and (h.status is distinct from (`+status+`) or h.pushed_at is distinct from (`+pushedAt+`))
+	  returning 1
+	)`)
+		wrote = append(wrote, "changed")
+	}
+
+	if len(u.sets) > 0 {
+		// From c, so c (and its lock) comes before this command changes the
+		// row, whatever order the statement evaluates its parts in: a lock
+		// taken after it would see this command's own update and skip the
+		// row, dropping the history write.
+		ctes = append(ctes, `updated as (
+	  update opamp_server.collector_instances t
+	     set `+strings.Join(u.sets, ", ")+`
+	    from c
+	   where t.organization_id = c.organization_id and t.id = c.id
+	     and (`+strings.Join(u.guards, " or ")+`)
+	  returning 1
+	)`)
+		wrote = append(wrote, "updated")
+	}
+	exists := make([]string, len(wrote))
+	for k, name := range wrote {
+		exists[k] = "exists (select 1 from " + name + ")"
+	}
+	return "with " + strings.Join(ctes, ", ") + "\n\tselect " + strings.Join(exists, " or "), args, nil
 }
 
 // RecordError inserts the row and trims the history, in one transaction,
@@ -752,13 +971,23 @@ func (s *Postgres) Cleanup(ctx context.Context, cutoff time.Time) (result Cleanu
 	ctx, end := telemetry.StartDBSpan(ctx, "collectors.cleanup")
 	defer func() { end(err) }()
 	cutoff = at(cutoff)
-	for {
-		var held bool
-		var deleted int64
+	// locked runs fn in a transaction that holds the advisory lock; held is
+	// false (and fn not run) when another replica's Cleanup holds it.
+	locked := func(fn func(tx pgx.Tx) (int64, error)) (held bool, deleted int64, err error) {
 		err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 			if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, CleanupLockKey).Scan(&held); err != nil || !held {
 				return err
 			}
+			deleted, err = fn(tx)
+			return err
+		})
+		if err != nil {
+			err = fmt.Errorf("collectors: cleanup: %w", err)
+		}
+		return held, deleted, err
+	}
+	for {
+		held, deleted, err := locked(func(tx pgx.Tx) (int64, error) {
 			tag, err := tx.Exec(ctx, `
 				delete from opamp_server.collector_errors
 				 where ctid = any (array (
@@ -767,11 +996,10 @@ func (s *Postgres) Cleanup(ctx context.Context, cutoff time.Time) (result Cleanu
 				          where reported_at < $1
 				          limit $2))`,
 				cutoff, CleanupBatchSize)
-			deleted = tag.RowsAffected()
-			return err
+			return tag.RowsAffected(), err
 		})
 		if err != nil {
-			return result, fmt.Errorf("collectors: cleanup: %w", err)
+			return result, err
 		}
 		if !held {
 			return result, nil
@@ -779,9 +1007,105 @@ func (s *Postgres) Cleanup(ctx context.Context, cutoff time.Time) (result Cleanu
 		result.Held = true
 		result.Deleted += int(deleted)
 		if deleted < CleanupBatchSize {
-			return result, nil
+			break
 		}
 	}
+	// Each collector's history rows past its newest HistoryKept, but its
+	// newest served_success (the rollback target survives). First the
+	// candidates, once per run: the collectors with more than HistoryKept
+	// rows, counted from the primary key's columns alone (the planner may
+	// answer from the index only, or from one sequential pass of the table;
+	// either way one read per run, never per batch; healthy collectors sit
+	// at exactly HistoryKept, so a run with nothing to trim returns no one
+	// and does no more). Then, a
+	// chunk of candidates at a time, one batch per transaction: the chunk's
+	// rows are read by key, per collector, and at most CleanupBatchSize of
+	// the doomed ones deleted; a full batch repeats the chunk (its deleted
+	// rows are gone), a short one moves on, so the loop ends.
+	var candidateOrgs, candidateCollectors []uuid.UUID
+	held, _, err := locked(func(tx pgx.Tx) (int64, error) {
+		rows, err := tx.Query(ctx, `
+			select organization_id, collector_instance_id
+			  from opamp_server.config_hist
+			 group by organization_id, collector_instance_id
+			having count(*) > $1
+			 order by organization_id, collector_instance_id`, HistoryKept)
+		if err != nil {
+			return 0, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var org, collector uuid.UUID
+			if err := rows.Scan(&org, &collector); err != nil {
+				return 0, err
+			}
+			candidateOrgs, candidateCollectors = append(candidateOrgs, org), append(candidateCollectors, collector)
+		}
+		return 0, rows.Err()
+	})
+	if err != nil {
+		return result, err
+	}
+	if !held {
+		return result, nil
+	}
+	const candidateChunk = 100
+	for from := 0; from < len(candidateOrgs); {
+		to := min(from+candidateChunk, len(candidateOrgs))
+		held, deleted, err := locked(func(tx pgx.Tx) (int64, error) {
+			tag, err := tx.Exec(ctx, `
+				with doomed as (
+				  select organization_id, collector_instance_id, version
+				    from (select h.organization_id, h.collector_instance_id, h.version,
+				                 count(*) over p - row_number() over p as newer,
+				                 max(h.version) filter (where h.status = 'served_success') over p as success
+				            from unnest($1::uuid[], $2::uuid[]) as c (organization_id, collector_instance_id)
+				            join opamp_server.config_hist h using (organization_id, collector_instance_id)
+				          window p as (partition by h.organization_id, h.collector_instance_id
+				                       order by h.version
+				                       rows between unbounded preceding and unbounded following)) ranked
+				   where newer >= $3 and version is distinct from success
+				   limit $4
+				)
+				delete from opamp_server.config_hist h
+				 using doomed d
+				 where h.organization_id = d.organization_id
+				   and h.collector_instance_id = d.collector_instance_id
+				   and h.version = d.version`,
+				candidateOrgs[from:to], candidateCollectors[from:to], HistoryKept, CleanupBatchSize)
+			return tag.RowsAffected(), err
+		})
+		if err != nil {
+			return result, err
+		}
+		if !held {
+			return result, nil
+		}
+		result.Deleted += int(deleted)
+		if deleted < CleanupBatchSize {
+			from = to
+		}
+	}
+	// The recipes no history row of their organization points to: one
+	// set-based anti-join for the whole run (config_hist has no index on the
+	// hash, so a join per batch would scan the history each time).
+	held, deleted, err := locked(func(tx pgx.Tx) (int64, error) {
+		tag, err := tx.Exec(ctx, `
+			delete from opamp_server.rendered_configs r
+			 where not exists (
+			         select 1
+			           from opamp_server.config_hist h
+			          where h.organization_id = r.organization_id
+			            and h.config_hash = r.config_hash)`)
+		return tag.RowsAffected(), err
+	})
+	if err != nil {
+		return result, err
+	}
+	if held {
+		result.Deleted += int(deleted)
+	}
+	return result, nil
 }
 
 // List returns a page of the fleet's collectors in o's order, by keyset on
@@ -835,8 +1159,8 @@ func (s *Postgres) List(ctx context.Context, organizationID, fleetID uuid.UUID, 
 	order := fmt.Sprintf(` order by %[1]s %[2]s, c.id %[2]s`, key, direction)
 	query += order + ` limit $3
 		), ` + pageWanted.combos + `
-		select ` + selectList("c", false) + `,` + resolutionColumns("c") + `,` + pageWanted.stamp + `
-		  from page c` + resolutionJoins("c") + pageWanted.join + `
+		select ` + selectList("c", false) + `,` + resolutionColumns("c") + `,` + pageWanted.stamp + `,` + latestHistoryColumns + `,` + runningColumns + `
+		  from page c` + resolutionJoins("c") + pageWanted.join + runningJoins("c") + latestHistoryJoin("c") + `
 		` + order
 
 	rows, err := s.pool.Query(ctx, query, args...)
@@ -902,8 +1226,8 @@ type rowsQueryer interface {
 // wanted stamp (oneWanted).
 var getStatement = `
 	with ` + oneWanted.combos + `
-	select ` + selectList("c", false) + `,` + resolutionColumns("c") + `,` + oneWanted.stamp + `
-	  from opamp_server.collector_instances c` + resolutionJoins("c") + oneWanted.join + `
+	select ` + selectList("c", false) + `,` + resolutionColumns("c") + `,` + oneWanted.stamp + `,` + latestHistoryColumns + `,` + runningColumns + `
+	  from opamp_server.collector_instances c` + resolutionJoins("c") + oneWanted.join + runningJoins("c") + latestHistoryJoin("c") + `
 	 where c.organization_id = $1 and c.fleet_id = $2 and c.id = $3`
 
 // getListed reads the fleet's collector with what resolves for it, or
@@ -1499,7 +1823,8 @@ func (s *Postgres) Delete(ctx context.Context, organizationID, fleetID, id uuid.
 // summariesStatement counts each fleet's collectors in one grouped query,
 // classifying each by LivenessAt's edges and SyncOf's steps, in their
 // order (the served published version against the resolved one, and the
-// served-variables marker against the wanted stamp, fleetsWanted), and
+// served-variables marker against the wanted stamp, fleetsWanted, then the
+// collector's latest history row, one seek of the primary key), and
 // takes their latest last_seen_at (no index holds last_seen_at, so
 // heartbeats stay HOT updates; the fleet's rows are read for the counts
 // anyway). Its rows come in the fleets' id order, which
@@ -1519,12 +1844,17 @@ var summariesStatement = `
 	              when c.served_publication_id is distinct from coalesce(pp.id, gp.id)
 	                or coalesce(c.served_variables_stamp, 0) <` + fleetsWanted.stamp + `
 	                or c.served_at is null or c.effective_at is null
-	                or c.effective_at < c.served_at then 'pending'
-	              when c.effective_status = 'failed' then 'failed'
+	                or c.effective_at < c.served_at
+	                or lh.awaiting_push then 'pending'
+	              when lh.history_status = 'rolled_back' and c.effective_status = 'failed'
+	                and c.effective_sha256 <> c.served_sha256 then 'failed'
+	              when lh.history_status = 'rolled_back' then 'rolled_back'
+	              when lh.history_status = 'failed' or c.effective_status = 'failed' then 'failed'
 	              when c.effective_status = 'applied' and c.effective_sha256 = c.served_sha256 then 'in_sync'
 	              when c.effective_status = 'applied' then 'drifted'
 	              else 'pending' end as sync
 	    from opamp_server.collector_instances c` + resolutionJoins("c") + fleetsWanted.join + `
+` + latestHistoryJoin("c") + `
 	   where c.organization_id = $1 and c.fleet_id = any ($2)
 	)
 	select f.id,
@@ -1535,6 +1865,7 @@ var summariesStatement = `
 	       count(*) filter (where k.liveness = 'offline'),
 	       count(*) filter (where k.sync = 'in_sync'),
 	       count(*) filter (where k.sync = 'pending'),
+	       count(*) filter (where k.sync = 'rolled_back'),
 	       count(*) filter (where k.sync = 'failed'),
 	       count(*) filter (where k.sync = 'drifted'),
 	       count(*) filter (where k.sync = 'unassigned'),
@@ -1572,7 +1903,7 @@ func (s *Postgres) SummariesForFleets(ctx context.Context, organizationID uuid.U
 		var f fleetSummary
 		var lastSeen *time.Time
 		if err := row.Scan(&f.id, &f.m.Collectors, &f.m.Online, &f.m.Warning, &f.m.Unknown, &f.m.Offline,
-			&f.m.InSync, &f.m.Pending, &f.m.Failed, &f.m.Drifted, &f.m.Unassigned, &lastSeen); err != nil {
+			&f.m.InSync, &f.m.Pending, &f.m.RolledBack, &f.m.Failed, &f.m.Drifted, &f.m.Unassigned, &lastSeen); err != nil {
 			return f, err
 		}
 		if lastSeen != nil {
@@ -1656,20 +1987,48 @@ func scanRow(row pgx.CollectableRow) (Collector, error) {
 	return scanCollector(row)
 }
 
-// scanListed reads one row of rowColumns, the resolution's columns and the
-// wanted stamp.
+// scanListed reads one row of rowColumns, the resolution's columns, the
+// wanted stamp, latestHistoryColumns and runningColumns.
 func scanListed(row pgx.CollectableRow) (Listed, error) {
 	resolution := resolutionScan{}
 	var wanted int64
-	c, err := scanCollector(row, append(resolution.dest(), &wanted)...)
+	var history *string
+	var awaiting bool
+	var running runningScan
+	c, err := scanCollector(row, append(append(resolution.dest(), &wanted, &history, &awaiting), running.dest()...)...)
 	if err != nil {
 		return Listed{}, err
 	}
-	l := Listed{Collector: c, Resolution: resolution.result()}
+	if history != nil {
+		h := HistoryStatus(*history)
+		c.HistoryStatus, c.HistoryAwaitingPush = &h, awaiting
+	}
+	l := Listed{Collector: c, Resolution: resolution.result(), Running: running.result()}
 	if l.Resolution.From != FromNone {
 		l.Resolution.VariablesStamp = wanted
 	}
 	return l, nil
+}
+
+// runningScan reads runningColumns.
+type runningScan struct {
+	publication, configuration, version *uuid.UUID
+	name                                *string
+	number                              *int32
+	label                               *string
+}
+
+func (r *runningScan) dest() []any {
+	return []any{&r.publication, &r.configuration, &r.name, &r.version, &r.number, &r.label}
+}
+
+// result is the published version read, or nil for none.
+func (r *runningScan) result() *Running {
+	if r.publication == nil || r.configuration == nil || r.name == nil || r.version == nil || r.number == nil {
+		return nil
+	}
+	return &Running{PublicationID: *r.publication, ConfigurationID: *r.configuration, ConfigurationName: *r.name,
+		VersionID: *r.version, VersionNumber: *r.number, VersionLabel: r.label}
 }
 
 // resolutionScan reads resolutionColumns.

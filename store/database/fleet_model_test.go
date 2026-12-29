@@ -1089,8 +1089,8 @@ func TestThePointerCheckSeesASetNullOfEveryColumn(t *testing.T) {
 
 // linkEverything links each organization's rows every way the model allows,
 // so an organization's delete meets every key: linkPublications, then
-// linkVariables, then linkAPIKeys.
-const linkEverything = linkPublications + linkVariables + linkAPIKeys
+// linkVariables, then linkAPIKeys, then linkConfigHistory.
+const linkEverything = linkPublications + linkVariables + linkAPIKeys + linkConfigHistory
 
 // linkAPIKeys is a key limited to both organizations (migration 00013): an
 // organization's delete takes its link and leaves the key, the server's own
@@ -1160,6 +1160,19 @@ update opamp_server.collector_instances
  where organization_id = '{orgB}' and id = '{collectorB}';
 update opamp_server.organizations set variables_revision = 7 where id = '{orgA}';
 update opamp_server.organizations set variables_revision = 3 where id = '{orgB}';
+`
+
+// linkConfigHistory is the config history's rows (migration 00014): a
+// history row of each organization's collector and a recipe of each
+// organization's publication.
+const linkConfigHistory = `
+insert into opamp_server.config_hist (organization_id, collector_instance_id, version, config_hash,
+  status, pushed_at, created_at, changed_at) values
+  ('{orgA}', '{collectorA1}', 1, repeat('a', 64), 'offered', '{at}', '{at}', '{at}'),
+  ('{orgB}', '{collectorB}', 1, repeat('b', 64), 'served_success', null, '{at}', '{at}');
+insert into opamp_server.rendered_configs (organization_id, config_hash, publication_id, "values", created_at) values
+  ('{orgA}', repeat('a', 64), '{pubA}', '{"REGION": "eu"}', '{at}'),
+  ('{orgB}', repeat('b', 64), '{pubB}', '{}', '{at}');
 `
 
 // organizationRowsByTable answers, for every table in opamp_server but
@@ -1306,9 +1319,9 @@ func TestDeletingAnOrganizationRemovesEveryRowItOwns(t *testing.T) {
 			}
 			forceAdversarialCascadeOrder(t, d.Admin, first)
 			before := organizationRowsByTable(t, d.Admin, orgA)
-			wantTables := []string{"api_key_organizations", "collector_errors", "collector_groups", "collector_instances", "enrollment_token_events",
+			wantTables := []string{"api_key_organizations", "collector_errors", "collector_groups", "collector_instances", "config_hist", "enrollment_token_events",
 				"enrollment_tokens", "fleets", "organizations", "publication_variable_names", "publications",
-				"variable_group_overrides", "variable_groups", "variables"}
+				"rendered_configs", "variable_group_overrides", "variable_groups", "variables"}
 			for _, table := range wantTables {
 				if len(before[table]) == 0 {
 					t.Fatalf("the fixture holds no row of A's in %s", table)

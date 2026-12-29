@@ -53,7 +53,8 @@
 //     before its first lock and never upgraded from a `for key share` (the
 //     lock order on Postgres); a rename takes it `for key share`;
 //   - nothing reads the time: every time is the caller's, from its injected
-//     clock, kept to the millisecond (Precision).
+//     clock, kept to the millisecond (Precision), but the config history's,
+//     kept to the microsecond (HistoryPrecision).
 //
 // No method's error carries an argument's value: a name, a message, an
 // attribute or a YAML never reaches an error, a log line or a span.
@@ -115,6 +116,10 @@ const (
 	// CleanupBatchSize is how many error rows one of Cleanup's transactions
 	// deletes.
 	CleanupBatchSize = 1000
+	// HistoryKept is how many config_hist rows a collector keeps: Cleanup
+	// deletes the rest, except its newest served_success (the rollback
+	// target).
+	HistoryKept = 10
 )
 
 // CleanupLockKey is the transaction-level advisory lock Cleanup takes with
@@ -173,8 +178,13 @@ const (
 	// Pending: what resolves isn't what was served, or the collector hasn't
 	// reported since it was served, or it reports applying.
 	Pending Sync = "pending"
+	// RolledBack: not pending, and the collector's latest history row is
+	// rolled_back (the server's rollback or the supervisor's own), unless
+	// it reports failing on what it rolled back to (Failed).
+	RolledBack Sync = "rolled_back"
 	// Failed: what resolves was served, and the collector reports failing to
-	// apply it since.
+	// apply it since, or its latest history row is failed, or it was
+	// rolled back and reports failing on its rollback target.
 	Failed Sync = "failed"
 	// Drifted: what resolves was served, and the collector reports applied
 	// on another hash since.
@@ -191,12 +201,20 @@ const (
 //  1. nothing resolves: Unassigned;
 //  2. Pending when it was never served, or served another published version
 //     than the resolved one; when its served-variables marker is below the
-//     wanted stamp, resolved.VariablesStamp (no marker counts as 0); or
-//     when it hasn't reported since it was served;
-//  3. it reports failing: Failed;
-//  4. it reports applied: InSync on the served hash (the filled-in bytes'),
+//     wanted stamp, resolved.VariablesStamp (no marker counts as 0);
+//     when it hasn't reported since it was served; or when its latest
+//     history row is a retry not yet sent (HistoryAwaitingPush: what it
+//     runs is the rollback's target, not the served hash, until the next
+//     poll sends the retry);
+//  3. its latest history row is rolled_back: Failed when it reports
+//     failing on another hash than the served one (its rollback target
+//     failed; served_* still name the version rolled back, so a FAILED for
+//     the served hash is the failure that rolled it back), else RolledBack;
+//  4. its latest history row is failed, or it reports failing: Failed (a
+//     history failed reads failed whatever it reported since);
+//  5. it reports applied: InSync on the served hash (the filled-in bytes'),
 //     else Drifted;
-//  5. else Pending.
+//  6. else Pending.
 //
 // The served hash is the filled-in text's, so it is never compared with
 // the published version's own.
@@ -205,8 +223,16 @@ func SyncOf(resolved Resolution, c Collector) Sync {
 	case resolved.From == FromNone:
 		return Unassigned
 	case c.Served == nil || c.Served.ID != resolved.ID || marker(c) < resolved.VariablesStamp ||
-		c.ServedAt == nil || c.EffectiveAt == nil || c.EffectiveAt.Before(*c.ServedAt):
+		c.ServedAt == nil || c.EffectiveAt == nil || c.EffectiveAt.Before(*c.ServedAt) || c.HistoryAwaitingPush:
 		return Pending
+	case c.HistoryStatus != nil && *c.HistoryStatus == HistoryRolledBack:
+		if c.EffectiveStatus != nil && *c.EffectiveStatus == StatusFailed && c.EffectiveSHA256 != nil &&
+			c.ServedSHA256 != nil && *c.EffectiveSHA256 != *c.ServedSHA256 {
+			return Failed
+		}
+		return RolledBack
+	case c.HistoryStatus != nil && *c.HistoryStatus == HistoryFailed:
+		return Failed
 	case c.EffectiveStatus != nil && *c.EffectiveStatus == StatusFailed:
 		return Failed
 	case c.EffectiveStatus != nil && *c.EffectiveStatus == StatusApplied:
@@ -362,6 +388,14 @@ type Collector struct {
 	// UpdatedAt is when an operator last changed it (rename, move, pin):
 	// CreatedAt until then.
 	UpdatedAt time.Time
+	// HistoryStatus is the status of its latest config_hist row, nil
+	// without rows. Only what reads a sync fills it (List, Get, and Poll
+	// from the row it reads anyway); the other reads leave it nil.
+	HistoryStatus *HistoryStatus
+	// HistoryAwaitingPush is true when its latest config_hist row is
+	// offered and was never pushed: a retry the next poll sends (every row
+	// the poll inserts it pushes at once). Filled with HistoryStatus.
+	HistoryAwaitingPush bool
 }
 
 // Listed is a collector as List and Get answer it: the row and what
@@ -370,6 +404,24 @@ type Collector struct {
 type Listed struct {
 	Collector
 	Resolution Resolution
+	// Running is the published version of the hash the collector reports
+	// running (EffectiveSHA256), or nil: none reported, or no published
+	// version of it known.
+	Running *Running
+}
+
+// Running names the published version a collector runs: the served
+// pointer's when it runs the served bytes, else the one the hash's recipe
+// was rendered from (a rollback's target, say). A hash's recipe is its
+// first rendering's, so another published version of the same bytes is
+// named only when it was the one served.
+type Running struct {
+	PublicationID     uuid.UUID
+	ConfigurationID   uuid.UUID
+	ConfigurationName string
+	VersionID         uuid.UUID
+	VersionNumber     int32
+	VersionLabel      *string
 }
 
 // Sync is SyncOf(l.Resolution, l.Collector).
@@ -416,6 +468,12 @@ type PollRequest struct {
 	InstanceUID    uuid.UUID
 	TokenID        uuid.UUID
 	At             time.Time
+	// ReadsTargets is whether the poll reads the rollback target's hash for
+	// a rolled_back latest row (PollResult.TargetSHA256): true in
+	// telflo_rollback alone, the one mode whose server pushes a target, so
+	// the subquery isn't run for a supervisor_rollback fleet's rolled_back
+	// rows (no_rollback has none).
+	ReadsTargets bool
 }
 
 // PollResult is what Poll answers.
@@ -438,6 +496,17 @@ type PollResult struct {
 	// the variables cache's key.
 	VariablesRevision      int64
 	OrganizationGeneration uuid.UUID
+	// LastOffered is the collector's newest config_hist row: the config the
+	// server most recently sent it (or, for the upgrade's version 1, found
+	// it running), not necessarily what it runs now. Read by the primary
+	// key in the same statement; nil for none.
+	LastOffered *HistoryRow
+	// TargetSHA256 is the hash of the rollback target (RollbackTarget's
+	// row: the newest served_success row before LastOffered whose recipe
+	// exists), read in the same statement only when LastOffered is
+	// rolled_back; nil otherwise, or when there is none. The poll reads the
+	// whole target only when it may push it.
+	TargetSHA256 *string
 }
 
 // YAMLResult is a configuration's bytes and the SHA-256 stored with them.
@@ -472,6 +541,9 @@ type Report struct {
 	VariablesStamp *int64
 	// FullStateRequestedAt records asking it for its full state.
 	FullStateRequestedAt *time.Time
+	// History writes the collector's config history in the same statement
+	// (see HistoryWrite); a report of only History is written too.
+	History *HistoryWrite
 }
 
 // Served is a delivery.
@@ -553,7 +625,8 @@ type ErrorPage struct {
 
 // CleanupResult is what Cleanup did.
 type CleanupResult struct {
-	// Deleted is how many error rows it deleted.
+	// Deleted is how many rows it deleted: error rows, history rows and
+	// recipes together.
 	Deleted int
 	// Held is whether it held the advisory lock; false when another
 	// replica's Cleanup held it, and Deleted is then 0.
@@ -562,8 +635,8 @@ type CleanupResult struct {
 
 // Summary is a fleet's counts: its collectors, by liveness (Online +
 // Warning + Unknown + Offline = Collectors) and by sync (InSync + Pending
-// + Failed + Drifted + Unassigned = Collectors); and the latest LastSeenAt
-// among them, nil when it has none.
+// + RolledBack + Failed + Drifted + Unassigned = Collectors); and the
+// latest LastSeenAt among them, nil when it has none.
 type Summary struct {
 	Collectors int
 	Online     int
@@ -572,6 +645,7 @@ type Summary struct {
 	Offline    int
 	InSync     int
 	Pending    int
+	RolledBack int
 	Failed     int
 	Drifted    int
 	Unassigned int
@@ -767,11 +841,22 @@ type Store interface {
 	// YAML returns what ref names, with its stored SHA-256: a published
 	// version of the organization. ErrNotFound.
 	YAML(ctx context.Context, organizationID uuid.UUID, ref Ref) (YAMLResult, error)
-	// Report writes a poll's parts to the fleet's collector in one update,
-	// and reports whether it wrote (false when nothing changed, or there is
-	// no such collector). ErrPublicationNotFound for a served ref the
-	// organization doesn't hold; ErrInvalid.
+	// Report writes a poll's parts to the fleet's collector in one
+	// statement, its history write included, and reports whether it wrote
+	// (false when nothing changed, or there is no such collector).
+	// ErrPublicationNotFound for a served ref or a recipe's publication the
+	// organization doesn't hold; ErrInvalid; ErrHistoryConflict when another
+	// writer took the history's next version, after writing the report
+	// again without its history write.
 	Report(ctx context.Context, r Report) (bool, error)
+	// RollbackTarget answers the collector's newest served_success history
+	// row before version before whose recipe exists, with its recipe.
+	// ErrNoTarget.
+	RollbackTarget(ctx context.Context, organizationID, collectorID uuid.UUID, before int) (RollbackTarget, error)
+	// Retry inserts version n+1 of the fleet's collector's latest history
+	// row's hash, offered and never pushed, when that row is rolled_back or
+	// failed, at at. ErrNotFound; ErrNotRetryable.
+	Retry(ctx context.Context, organizationID, fleetID, collectorID uuid.UUID, at time.Time) (HistoryRow, error)
 	// RecordError stores an error row for the fleet's collector and trims
 	// its history to its newest MaxErrors, in one transaction; with
 	// OncePerHash, only when its history holds no row of the same hash and
@@ -782,8 +867,10 @@ type Store interface {
 	// ErrInvalid for a limit outside 1 to MaxListLimit.
 	ListErrors(ctx context.Context, organizationID, fleetID, collectorID uuid.UUID, limit int, after *ErrorCursor) (ErrorPage, error)
 	// Cleanup deletes every organization's error rows reported before
-	// cutoff, in batches, each under the advisory lock CleanupLockKey; it
-	// stops when another Cleanup holds the lock.
+	// cutoff and each collector's config_hist rows beyond its newest
+	// HistoryKept (but its newest served_success), in batches, then the
+	// recipes no history row points to, each under the advisory lock
+	// CleanupLockKey; it stops when another Cleanup holds the lock.
 	Cleanup(ctx context.Context, cutoff time.Time) (CleanupResult, error)
 	// List returns a page of the fleet's collectors (see ListOptions).
 	// ErrFleetNotFound; ErrInvalid; ErrInvalidCursor.
@@ -843,7 +930,8 @@ type Store interface {
 func isAnswer(err error) bool {
 	for _, answer := range []error{ErrNotFound, ErrFleetNotFound, ErrForeignGroup, ErrFleetMismatch,
 		ErrCapReached, ErrTokenNotFound, ErrNameTaken, ErrGroupNotFound, ErrPublicationNotFound,
-		ErrInvalid, ErrInvalidCursor, ErrVariableGroupNotFound, ErrVariablesUndefined} {
+		ErrInvalid, ErrInvalidCursor, ErrVariableGroupNotFound, ErrVariablesUndefined,
+		ErrHistoryConflict, ErrNoTarget, ErrNotRetryable} {
 		if errors.Is(err, answer) {
 			return true
 		}
@@ -989,6 +1077,8 @@ func (r Report) validate() error {
 		return invalid("reported host ip")
 	case r.Reported.Attributes != nil && !validAttributes(r.Reported.Attributes):
 		return invalid("reported attributes")
+	case r.History != nil:
+		return r.History.validate()
 	}
 	return nil
 }

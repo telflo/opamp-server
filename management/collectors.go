@@ -28,18 +28,20 @@ const (
 	collectorsPinPath   = collectorsPath + "/pin"
 	collectorPath       = collectorsPath + "/{collectorId}"
 	collectorErrorsPath = collectorPath + "/errors"
+	collectorRetryPath  = collectorPath + "/retry"
 )
 
 // The collector routes' fixed messages.
 const (
-	messageCollectorNotFound  = "The fleet has no collector with this id."
-	messageCollectorNameTaken = "Another of the organization's collectors has this name."
-	messageCollectorName      = "name must be 1 to 200 characters, with no leading or trailing whitespace and no control character."
-	messageNoCollectorChange  = "The request body must name name, groupId, pin or pinnedVariableGroupId."
-	messageNoBulkPinChange    = "The request body must name pin or pinnedVariableGroupId."
-	messagePin                = `pin must be {"kind": "publication", "id": a UUID}, or null.`
-	messageCollectorIDs       = "collectorIds must be an array of 1 to 500 UUIDs."
-	messageCursor             = "cursor isn't one this API gave."
+	messageCollectorNotFound     = "The fleet has no collector with this id."
+	messageCollectorNotRetryable = "The collector's latest configuration is neither rolled back nor failed."
+	messageCollectorNameTaken    = "Another of the organization's collectors has this name."
+	messageCollectorName         = "name must be 1 to 200 characters, with no leading or trailing whitespace and no control character."
+	messageNoCollectorChange     = "The request body must name name, groupId, pin or pinnedVariableGroupId."
+	messageNoBulkPinChange       = "The request body must name pin or pinnedVariableGroupId."
+	messagePin                   = `pin must be {"kind": "publication", "id": a UUID}, or null.`
+	messageCollectorIDs          = "collectorIds must be an array of 1 to 500 UUIDs."
+	messageCursor                = "cursor isn't one this API gave."
 )
 
 func (s *Server) registerCollectors() {
@@ -49,6 +51,32 @@ func (s *Server) registerCollectors() {
 	s.api.handle("PATCH "+collectorPath, http.HandlerFunc(s.updateCollector))
 	s.api.handle("DELETE "+collectorPath, http.HandlerFunc(s.deleteCollector))
 	s.api.handle("GET "+collectorErrorsPath, getOnly(s.listCollectorErrors))
+	s.api.handle("POST "+collectorRetryPath, http.HandlerFunc(s.retryCollector))
+}
+
+// retryCollector is POST …/collectors/{collectorId}/retry, with no body (one
+// sent is ignored): 201 {"version": n}, the collector's latest
+// configuration offered again as version n (the poll pushes it); 404; or
+// 409 collector_not_retryable when its latest history row is neither
+// rolled_back nor failed (or has none).
+func (s *Server) retryCollector(w http.ResponseWriter, r *http.Request) {
+	organizationID, fleetID, collectorID, ok := s.organizationFleetAndCollector(w, r)
+	if !ok {
+		return
+	}
+	row, err := s.collectors.Retry(r.Context(), organizationID, fleetID, collectorID, s.clock())
+	switch {
+	case errors.Is(err, collectors.ErrNotFound):
+		s.notFoundOrFleetNotFound(w, r, organizationID, fleetID, codeCollectorNotFound, messageCollectorNotFound)
+	case errors.Is(err, collectors.ErrNotRetryable):
+		writeError(w, http.StatusConflict, codeCollectorNotRetryable, messageCollectorNotRetryable)
+	case err != nil:
+		s.storeFailed(w, r, storeCollectors, err)
+	default:
+		writeJSON(w, http.StatusCreated, struct {
+			Version int `json:"version"`
+		}{row.Version})
+	}
 }
 
 // listCollectors is GET …/collectors?q=…&groupId=…&sort=…&order=…&limit=…&cursor=…:
@@ -553,6 +581,17 @@ type effectiveReply struct {
 	Status string  `json:"status"`
 	Error  *string `json:"error"`
 	At     string  `json:"at"`
+	// Publication is the published version of the hash it runs, or null
+	// when none is known (collectors.Running).
+	Publication *effectivePublicationReply `json:"publication"`
+}
+
+// effectivePublicationReply names a published version as a publication's
+// reply does.
+type effectivePublicationReply struct {
+	ID            string             `json:"id"`
+	Configuration configurationReply `json:"configuration"`
+	Version       versionReply       `json:"version"`
 }
 
 type collectorInstanceReported struct {
@@ -572,6 +611,7 @@ var resolutionFrom = map[collectors.From]string{
 var syncName = map[collectors.Sync]string{
 	collectors.InSync:     "inSync",
 	collectors.Pending:    "pending",
+	collectors.RolledBack: "rolledBack",
 	collectors.Failed:     "failed",
 	collectors.Drifted:    "drifted",
 	collectors.Unassigned: "unassigned",
@@ -609,6 +649,11 @@ func collectorInstanceJSON(l collectors.Listed, now time.Time) collectorInstance
 	if c.EffectiveSHA256 != nil && c.EffectiveStatus != nil && c.EffectiveAt != nil {
 		reply.Effective = &effectiveReply{
 			SHA256: *c.EffectiveSHA256, Status: string(*c.EffectiveStatus), Error: c.EffectiveError, At: formatTime(*c.EffectiveAt),
+		}
+		if r := l.Running; r != nil {
+			reply.Effective.Publication = &effectivePublicationReply{ID: r.PublicationID.String(),
+				Configuration: configurationReply{ID: r.ConfigurationID.String(), Name: r.ConfigurationName},
+				Version:       versionReply{ID: r.VersionID.String(), Number: r.VersionNumber, Label: r.VersionLabel}}
 		}
 	}
 	if c.EnrollmentTokenID != nil {

@@ -8,6 +8,7 @@ Each release, and the schema it brings a database to:
 
 | Release | Schema |
 |---|---|
+| 0.4.0 | 14 |
 | 0.3.3 | 13 |
 | 0.3.2 | 13 |
 | 0.3.1 | 13 |
@@ -16,6 +17,41 @@ Each release, and the schema it brings a database to:
 
 0.2.4 is the first public release. From the next one on, a section here
 for each release says what its upgrade needs from you.
+
+## 0.4.0
+
+Schema 13 to 14, additive. Take a backup, run `migrate up`, then upgrade
+the image or the chart.
+
+- **Every fleet becomes `telflo_rollback`**: from the upgrade, a collector's
+  first failed configuration is rolled back to the last one it ran
+  successfully. A fleet's mode can't be changed after it is created: to
+  keep the old behaviour, create a fleet with
+  `{"configRollback": "no_rollback"}` and enroll its collectors with that
+  fleet's token. A
+  collector already running its configuration reports APPLIED and is pushed
+  nothing; its history starts there. A collector with no history gets one
+  push if it reports FAILED or APPLYING for its wanted configuration, is
+  drifted (APPLIED for another one), or has no stored status (no `0x1000`
+  capability, or it never reported). If that push fails, there is nothing
+  to roll back to: what the collector ran before the upgrade has no
+  history, so the server can't send it again. The collector reads `failed`
+  and is sent the configuration again at most every 3 minutes, as before
+  0.4.0. In a `supervisor_rollback` fleet the supervisor restores its own
+  saved configuration, and the server records the rollback.
+- **Your client must accept the `rolledBack` sync value** and its count in
+  the fleet summaries before you deploy.
+- **`DELETE …/configurations/{c}/publications` is gone.** Delete a
+  publication with `DELETE …/publications/{p}`.
+- **During the rollout**, while old and new pods both answer, an old pod can
+  push a rolled-back configuration again.
+- **For a `supervisor_rollback` fleet**, the installs need supervisor 0.157.0
+  or later with `agent.automatic_config_rollback: true`, a
+  `config_apply_timeout` of about 30 s, and the attribute
+  `telflo.supervisor_rollback: true` in the agent description:
+  enrollment refuses a collector whose attribute disagrees with its fleet.
+  The supervisor protects a collector only from the first configuration
+  applied after the setting is on.
 
 ## 0.3.3
 

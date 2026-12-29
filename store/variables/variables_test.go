@@ -1800,7 +1800,8 @@ func TestTheDumpSeesEveryTableOfTheOrganization(t *testing.T) {
 		x := create(t, s, OrgA, "X", "x")
 		g := group(t, s, OrgA, "eu-edge")
 		override(t, s, OrgA, g.ID, x.ID, "o")
-		publish(t, s, OrgA, uuid.New(), "x: ${org:X}\n")
+		publication := uuid.New()
+		publish(t, s, OrgA, publication, "x: ${org:X}\n")
 		c := s.CreateFleet(t, OrgA, "edge-prod", fleets.TypeServer)
 		collector := uuid.New()
 		s.InsertCollector(t, Collector{ID: collector, OrganizationID: OrgA, FleetID: c.Fleet.ID, GroupID: c.DefaultGroupID,
@@ -1813,10 +1814,23 @@ func TestTheDumpSeesEveryTableOfTheOrganization(t *testing.T) {
 			OrganizationIDs: []uuid.UUID{OrgA}, ExpiresAt: Now.Add(time.Hour), CreatedAt: Now}); err != nil {
 			t.Fatal(err)
 		}
+		// Migration 00014's two tables have no store yet: a row of each, by the owner.
+		hash := strings.Repeat("ab", 32)
+		if _, err := s.Databases.Owner.Exec(ctx, `
+			insert into opamp_server.config_hist
+			  (organization_id, collector_instance_id, version, config_hash, status, created_at, changed_at)
+			values ($1, $2, 1, $3, 'offered', $4, $4)`, OrgA, collector, hash, Now); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Databases.Owner.Exec(ctx, `
+			insert into opamp_server.rendered_configs (organization_id, config_hash, publication_id, "values", created_at)
+			values ($1, $2, $3, '{}', $4)`, OrgA, hash, publication, Now); err != nil {
+			t.Fatal(err)
+		}
 		// Every table of the schema: the catalogue must list exactly these.
-		want := []string{"api_key_organizations", "collector_errors", "collector_groups", "collector_instances", "enrollment_token_events",
+		want := []string{"api_key_organizations", "collector_errors", "collector_groups", "collector_instances", "config_hist", "enrollment_token_events",
 			"enrollment_tokens", "fleets", "organizations", "publication_variable_names", "publications",
-			"variable_group_overrides", "variable_groups", "variables"}
+			"rendered_configs", "variable_group_overrides", "variable_groups", "variables"}
 		rows, err := s.Databases.Owner.Query(ctx, `
 			select relname from pg_class
 			 where relnamespace = 'opamp_server'::regnamespace and relkind = 'r'

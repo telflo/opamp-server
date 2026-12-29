@@ -14,9 +14,10 @@
 //     table's primary key is, so an id another organization holds is a
 //     conflict, never a second row;
 //   - nothing is updated: Put creates, or finds the identical row, or
-//     reports a conflict; Delete and DeleteForConfiguration hard-delete,
-//     except a publication a collector group is assigned or a collector is
-//     pinned to, which neither deletes (ErrInUse, deleting nothing);
+//     reports a conflict; Delete hard-deletes (a purge, as a publication is
+//     otherwise history), except a publication a collector group is
+//     assigned or a collector is pinned to, which it doesn't delete (ErrInUse,
+//     deleting nothing);
 //   - nothing reads the time: ReceivedAt is set by the caller from its
 //     injected clock, and times are kept to the millisecond, the precision
 //     the API answers in (Precision);
@@ -180,8 +181,7 @@ func variableNames(p Publication) ([]string, error) {
 	return names, nil
 }
 
-// ErrInUse is Delete's and DeleteForConfiguration's answer while a collector
-// group is assigned, or a collector pinned to, a publication they would
+// ErrInUse is Delete's answer while a collector group is assigned, or a collector pinned to, a publication they would
 // delete: the two NO ACTION keys refuse it, and nothing is deleted.
 var ErrInUse = errors.New("publications: in use by a collector group or a collector")
 
@@ -209,11 +209,6 @@ type Store interface {
 	// there was one, or answers ErrInUse, deleting nothing, while a
 	// collector group or a collector uses it.
 	Delete(ctx context.Context, organizationID, id uuid.UUID) (bool, error)
-	// DeleteForConfiguration removes every one of the organization's
-	// publications of configurationID, returning how many there were, or
-	// answers ErrInUse, deleting none, while a collector group or a
-	// collector uses any of them.
-	DeleteForConfiguration(ctx context.Context, organizationID, configurationID uuid.UUID) (int, error)
 	// Usage returns each of the organization's publications of
 	// configurationID, in List's order and without their YAML, with what
 	// uses it: the collector groups assigned it and how many collectors are

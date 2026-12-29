@@ -25,7 +25,7 @@ type collectorRoute struct {
 	body         func(collectorID string) body
 }
 
-// collectorRoutes are the six routes that name a fleet (the limits and
+// collectorRoutes are the seven routes that name a fleet (the limits and
 // usage routes name none: their own tests cover them).
 func collectorRoutes() []collectorRoute {
 	none := func(string) body { return nil }
@@ -38,13 +38,14 @@ func collectorRoutes() []collectorRoute {
 			func(string) body { return body{"name": "intruder", "pin": nil} }},
 		{"delete collector", http.MethodDelete, collectorTarget, none},
 		{"list collector errors", http.MethodGet, collectorErrorsTarget, none},
+		{"retry collector", http.MethodPost, collectorRetryTarget, none},
 	}
 }
 
 // namesCollector reports whether the route names a collector in its path.
 func namesCollector(route string) bool {
 	switch route {
-	case "get collector", "patch collector", "delete collector", "list collector errors":
+	case "get collector", "patch collector", "delete collector", "list collector errors", "retry collector":
 		return true
 	}
 	return false
@@ -683,8 +684,6 @@ func assertPublishedVersionsInUseAreKept(t *testing.T, s *Server, snapshot func(
 	before := snapshot()
 	expectError(t, "delete the published version", call(s, http.MethodDelete, publicationTarget(orgA, publicationA), nil, ""),
 		http.StatusConflict, codePublicationInUse, messagePublicationInUse)
-	expectError(t, "delete the configuration's", call(s, http.MethodDelete, configurationTarget(orgA, configurationA), nil, ""),
-		http.StatusConflict, codePublicationInUse, messageConfigurationPublicationInUse)
 	if after := snapshot(); after != before {
 		t.Fatalf("a refused delete changed something:\n%s\n%s", before, after)
 	}
@@ -699,7 +698,7 @@ func assertPublishedVersionsInUseAreKept(t *testing.T, s *Server, snapshot func(
 	if usage.InUse || len(usage.Publications) != 1 || usage.Publications[0].PinnedCollectors != 0 || len(usage.Publications[0].Groups) != 0 {
 		t.Fatalf("the usage once unused = %+v", usage)
 	}
-	expectStatus(t, "delete the configuration's, unused", call(s, http.MethodDelete, configurationTarget(orgA, configurationA), nil, ""), http.StatusNoContent)
+	expectStatus(t, "delete the published version, unused", call(s, http.MethodDelete, publicationTarget(orgA, publicationA), nil, ""), http.StatusNoContent)
 	expectError(t, "the published version is gone", call(s, http.MethodGet, publicationTarget(orgA, publicationA), nil, ""),
 		http.StatusNotFound, codeNotFound, messageNotFound)
 	decodeInto(t, call(s, http.MethodGet, usageTarget(orgA, configurationA), nil, "").Body.Bytes(), &usage)
@@ -709,3 +708,134 @@ func assertPublishedVersionsInUseAreKept(t *testing.T, s *Server, snapshot func(
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// seedHistoryRow records the collector's history row after+1 of the
+// published version's configuration with the status, through the
+// collectors' store as a poll's report does.
+func seedHistoryRow(t *testing.T, s *Server, c collectors.Collector, after int, yaml string, status collectors.HistoryStatus) {
+	t.Helper()
+	at := s.clock()
+	written, err := s.collectors.Report(context.Background(), collectors.Report{
+		OrganizationID: c.OrganizationID, FleetID: c.FleetID, CollectorID: c.ID,
+		History: &collectors.HistoryWrite{At: at, Insert: &collectors.HistoryInsert{After: after, SHA256: sha256Hex(yaml),
+			Status: status, PushedAt: &at, Recipe: collectors.Recipe{PublicationID: uuid.MustParse(publicationA)}}},
+	})
+	if err != nil || !written {
+		t.Fatalf("recording history row %d: %v, %v", after+1, written, err)
+	}
+}
+
+// A retry of a collector whose latest configuration was rolled back or
+// failed answers 201 with the new version, offered and never pushed (the
+// poll pushes it); an offered latest, no history, a collector of another
+// fleet and an unknown one answer as the store says.
+func TestRetryACollector(t *testing.T) {
+	s, clock, _ := fleetServer(t)
+	createFleet(t, s, orgA, fleetA, "edge-prod", "server")
+	expectStatus(t, "publishing", publish(s, orgA, publicationA, validBody(sampleYAML)), http.StatusCreated)
+	c := enrollCollector(t, s, orgA, fleetA, "edge-01")
+	target := collectorRetryTarget(orgA, fleetA, c.ID.String())
+	notRetryable := func(label string) {
+		t.Helper()
+		expectError(t, label, call(s, http.MethodPost, target, nil, ""), http.StatusConflict, codeCollectorNotRetryable, messageCollectorNotRetryable)
+	}
+
+	notRetryable("no history")
+	seedHistoryRow(t, s, c, 0, sampleYAML, collectors.HistoryServedSuccess)
+	notRetryable("served_success")
+	clock.Advance(time.Second)
+	seedHistoryRow(t, s, c, 1, sampleYAML, collectors.HistoryRolledBack)
+	got := call(s, http.MethodPost, target, nil, "")
+	expectStatus(t, "a retry of rolled_back", got, http.StatusCreated)
+	if got.Body.String() != `{"version":3}` {
+		t.Fatalf("the retry's reply = %s; want {\"version\":3}", got.Body.String())
+	}
+	notRetryable("offered")
+
+	expectError(t, "an unknown collector", call(s, http.MethodPost, collectorRetryTarget(orgA, fleetA, unknownID), nil, ""),
+		http.StatusNotFound, codeCollectorNotFound, messageCollectorNotFound)
+	createFleet(t, s, orgA, fleetA2, "edge-dev", "server")
+	expectError(t, "another fleet's collector", call(s, http.MethodPost, collectorRetryTarget(orgA, fleetA2, c.ID.String()), nil, ""),
+		http.StatusNotFound, codeCollectorNotFound, messageCollectorNotFound)
+}
+
+// A collector rolled back from bad_config @V1 to payments-gateway @V3
+// answers the version it runs in effective.publication, while resolution
+// and served still name what is assigned; a hash no recipe knows answers
+// null, and the raw reply carries the field. Retried, it reads pending
+// until the retry is sent.
+func TestTheEffectiveConfigNamesThePublishedVersionItRuns(t *testing.T) {
+	s, clock, _ := fleetServer(t)
+	ctx := context.Background()
+	const (
+		publicationBad = "1b1b1b1b-0000-4000-8000-00000000001b"
+		versionBad     = "3b3b3b3b-0000-4000-8000-00000000003b"
+		badYAML        = "exporters:\n  nope: {}\n"
+	)
+	createFleet(t, s, orgA, fleetA, "edge-prod", "server")
+	seedPublication(orgA, publicationA, validBody(sampleYAML))(t, s)
+	seedPublication(orgA, publicationBad, validBody(badYAML).
+		with("configuration", map[string]any{"id": configurationB, "name": "bad_config"}).
+		with("version", map[string]any{"id": versionBad, "number": 1, "label": nil}))(t, s)
+	seedAssignedGroup(orgA, fleetA, "gateways", publicationBad)(t, s)
+	gateways := uuid.MustParse(groupID(t, s, orgA, fleetA, "gateways"))
+	org, fleet := uuid.MustParse(orgA), uuid.MustParse(fleetA)
+	good, bad := sha256Hex(sampleYAML), sha256Hex(badYAML)
+
+	report := func(name, effective string) collectors.Collector {
+		t.Helper()
+		c := enrollCollector(t, s, orgA, fleetA, name)
+		if _, err := s.collectors.Update(ctx, org, fleet, c.ID, collectors.Changes{GroupID: &gateways}, clock.Now()); err != nil {
+			t.Fatal(err)
+		}
+		at := clock.Now()
+		// Version 1, good, ran; then bad was served and rolled back.
+		for _, w := range []collectors.HistoryWrite{
+			{At: at, Insert: &collectors.HistoryInsert{After: 0, SHA256: good, Status: collectors.HistoryServedSuccess, PushedAt: &at,
+				Recipe: collectors.Recipe{PublicationID: uuid.MustParse(publicationA)}}},
+			{At: at, Insert: &collectors.HistoryInsert{After: 1, SHA256: bad, Status: collectors.HistoryRolledBack, PushedAt: &at,
+				Recipe: collectors.Recipe{PublicationID: uuid.MustParse(publicationBad)}}},
+		} {
+			if _, err := s.collectors.Report(ctx, collectors.Report{OrganizationID: org, FleetID: fleet, CollectorID: c.ID, History: &w}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := s.collectors.Report(ctx, collectors.Report{OrganizationID: org, FleetID: fleet, CollectorID: c.ID,
+			Served:    &collectors.Served{Ref: collectors.Ref{Source: collectors.SourcePublication, ID: uuid.MustParse(publicationBad)}, SHA256: bad, At: at},
+			Effective: &collectors.Effective{SHA256: effective, Status: collectors.StatusApplied, At: at}}); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	rolledBack := report("rolled-back", good)
+	unknown := report("unknown", strings.Repeat("cd", 32))
+
+	got := collectorReplyOf(t, s, orgA, fleetA, rolledBack.ID.String())
+	label := "TLS on"
+	want := &effectivePublicationReply{ID: publicationA,
+		Configuration: configurationReply{ID: configurationA, Name: "payments-gateway"},
+		Version:       versionReply{ID: versionA, Number: 3, Label: &label}}
+	if got.Sync != "rolledBack" || got.Effective == nil || !reflect.DeepEqual(got.Effective.Publication, want) {
+		t.Fatalf("rolled back: sync %s, effective %+v; want rolledBack running %+v", got.Sync, got.Effective, want)
+	}
+	if got.Resolution == nil || got.Resolution.ID != publicationBad || got.Served == nil || *got.Served.ID != publicationBad {
+		t.Fatalf("rolled back: resolution %+v, served %+v; want both %s", got.Resolution, got.Served, publicationBad)
+	}
+	raw := call(s, http.MethodGet, collectorTarget(orgA, fleetA, unknown.ID.String()), nil, "")
+	expectStatus(t, "reading a collector", raw, http.StatusOK)
+	if !strings.Contains(raw.Body.String(), `"publication":null`) {
+		t.Fatalf("unknown hash: the reply %s has no null effective.publication", raw.Body.String())
+	}
+
+	// Retried, the retry waits for the next poll: pending (not drifted,
+	// though it runs another hash than the one served); it still names
+	// what runs.
+	expectStatus(t, "retrying", call(s, http.MethodPost, collectorRetryTarget(orgA, fleetA, rolledBack.ID.String()), nil, ""), http.StatusCreated)
+	got = collectorReplyOf(t, s, orgA, fleetA, rolledBack.ID.String())
+	if got.Sync != "pending" || got.Effective == nil || !reflect.DeepEqual(got.Effective.Publication, want) {
+		t.Fatalf("retried: sync %s, effective %+v; want pending, running %+v", got.Sync, got.Effective, want)
+	}
+	if m := fleetSummaryOf(t, s, orgA, fleetA); m.Pending != 1 || m.Drifted != 0 || m.Unassigned != 0 {
+		t.Fatalf("retried: the summary is %s; want the retried collector pending", describeSummary(m))
+	}
+}

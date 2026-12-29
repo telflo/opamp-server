@@ -795,6 +795,133 @@ func TestCleanupDeletesErrorsBeforeTheCutoffAcrossOrganizations(t *testing.T) {
 	})
 }
 
+// Cleanup keeps each collector's newest HistoryKept history rows and its
+// newest served_success beyond them, deletes the rest, then the recipes no
+// row of their organization points to; Deleted counts all three kinds.
+func TestCleanupKeepsTenRowsAndTheNewestSuccess(t *testing.T) {
+	Each(t, testDatabase, func(t *testing.T, s *Stores) {
+		a := enroll(t, s, s.CreateFleet(t, OrgA, "edge-prod", fleets.TypeServer), "edge-01", Now)
+		neighbour := enroll(t, s, s.CreateFleet(t, OrgA, "edge-dev", fleets.TypeServer), "edge-02", Now)
+		b := enroll(t, s, s.CreateFleet(t, OrgB, "globex", fleets.TypeServer), "globex-01", Now)
+		pubA, pubB := publish(t, s, OrgA, "a: 1"), publish(t, s, OrgB, "b: 1")
+
+		hash := func(v int) string { return sumOf(fmt.Sprintf("v%d", v)) }
+		// 14 rows: 1 is the only success, 2-14 are not; version 3 shares
+		// version 12's hash. Cleanup keeps 5-14 and 1.
+		insertHistory(t, s, a, 1, hash(1), collectors.HistoryServedSuccess, nil)
+		for v := 2; v <= 14; v++ {
+			h := hash(v)
+			if v == 3 {
+				h = hash(12)
+			}
+			insertHistory(t, s, a, v, h, collectors.HistoryRolledBack, nil)
+		}
+		// The neighbour's 3 rows and the other organization's 14 rows (which
+		// reuse version 2's hash) are not A's to trim beyond their own rule.
+		for v := 1; v <= 3; v++ {
+			insertHistory(t, s, neighbour, v, hash(100+v), collectors.HistoryOffered, nil)
+		}
+		for v := 1; v <= 11; v++ {
+			insertHistory(t, s, b, v, hash(2), collectors.HistoryOffered, nil)
+		}
+		for _, v := range []int{1, 2, 3, 4, 12, 14, 101} {
+			insertRecipe(t, s, OrgA, pubA, hash(v), `{}`)
+		}
+		insertRecipe(t, s, OrgB, pubB, hash(2), `{}`)
+		insertRecipe(t, s, OrgA, pubA, hash(999), `{}`) // no row ever pointed to it
+
+		// Deleted: history 2, 3, 4 and B's version 1; recipes of A's hashes 2,
+		// 3, 4 and 999 (version 3 held hash 12, not hash 3; version 12
+		// still holds hash 12, so its recipe stays).
+		result, err := s.Collectors.Cleanup(ctx, Now)
+		if err != nil || !result.Held || result.Deleted != 3+1+4 {
+			t.Fatalf("Cleanup = %+v, %v; want 8 deleted (3+1 history rows, 4 recipes)", result, err)
+		}
+		var versions []int
+		for _, h := range history(t, s, a) {
+			versions = append(versions, h.Version)
+		}
+		if want := []int{1, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14}; !reflect.DeepEqual(versions, want) {
+			t.Fatalf("A's versions = %v, want %v", versions, want)
+		}
+		if n := len(history(t, s, neighbour)); n != 3 {
+			t.Fatalf("the neighbour keeps %d rows, want 3", n)
+		}
+		if n := len(history(t, s, b)); n != 10 {
+			t.Fatalf("B keeps %d rows, want 10", n)
+		}
+		for v, want := range map[int]int{1: 1, 2: 0, 3: 0, 4: 0, 12: 1, 14: 1, 101: 1, 999: 0} {
+			if n, _, _ := recipes(t, s, OrgA, hash(v)); n != want {
+				t.Fatalf("A's recipe of version %d: %d rows, want %d", v, n, want)
+			}
+		}
+		if n, _, _ := recipes(t, s, OrgB, hash(2)); n != 1 {
+			t.Fatalf("B's recipe of a hash only A's deleted row had: %d rows, want 1", n)
+		}
+		if result, err := s.Collectors.Cleanup(ctx, Now); err != nil || result.Deleted != 0 {
+			t.Fatalf("a second Cleanup = %+v, %v; want nothing", result, err)
+		}
+	})
+}
+
+// Cleanup trims a history needing several batches, ends, and applies the
+// keep rule per collector: the newest success inside the newest ten leaves
+// the older success to go; a collector with no success is trimmed to ten;
+// an older success beyond the ten stays when it is the newest.
+func TestCleanupTrimsAHistoryOfSeveralBatches(t *testing.T) {
+	Each(t, testDatabase, func(t *testing.T, s *Stores) {
+		fleet := s.CreateFleet(t, OrgA, "edge-prod", fleets.TypeServer)
+		long := enroll(t, s, fleet, "long", Now)
+		none := enroll(t, s, fleet, "none", Now)
+		other := enroll(t, s, s.CreateFleet(t, OrgB, "globex", fleets.TypeServer), "globex-01", Now)
+		fill := func(c collectors.Collector, n int, successes ...int) {
+			t.Helper()
+			if _, err := s.Databases.Owner.Exec(ctx, `
+				insert into opamp_server.config_hist (organization_id, collector_instance_id, version, config_hash,
+				  status, created_at, changed_at)
+				select $1, $2, v, $3, case when v = any ($5) then 'served_success' else 'rolled_back' end, $4, $4
+				  from generate_series(1, $6::int) v`,
+				c.OrganizationID, c.ID, sumOf("x"), Now, successes, n); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Two full batches and more: 2090 doomed, the successes at 5 and
+		// 2095 (inside the newest ten): only 2095 is kept besides the ten.
+		fill(long, 2100, 5, 2095)
+		fill(none, 12)
+		fill(other, 1050, 7) // 1039 doomed; 7 is the newest success, beyond the ten
+
+		result, err := s.Collectors.Cleanup(ctx, Now)
+		if want := 2090 + 2 + 1039; err != nil || !result.Held || result.Deleted != want {
+			t.Fatalf("Cleanup = %+v, %v; want %d deleted", result, err, want)
+		}
+		versions := func(c collectors.Collector) (got []int) {
+			for _, h := range history(t, s, c) {
+				got = append(got, h.Version)
+			}
+			return got
+		}
+		seq := func(from, to int) (got []int) {
+			for v := from; v <= to; v++ {
+				got = append(got, v)
+			}
+			return got
+		}
+		if got, want := versions(long), seq(2091, 2100); !reflect.DeepEqual(got, want) {
+			t.Fatalf("long keeps %v, want %v", got, want)
+		}
+		if got, want := versions(none), seq(3, 12); !reflect.DeepEqual(got, want) {
+			t.Fatalf("none keeps %v, want %v", got, want)
+		}
+		if got, want := versions(other), append([]int{7}, seq(1041, 1050)...); !reflect.DeepEqual(got, want) {
+			t.Fatalf("other keeps %v, want %v", got, want)
+		}
+		if result, err := s.Collectors.Cleanup(ctx, Now); err != nil || result.Deleted != 0 {
+			t.Fatalf("a second Cleanup = %+v, %v; want nothing", result, err)
+		}
+	})
+}
+
 // A Cleanup whose context has ended fails, holding no lock, and deletes
 // nothing: the next run deletes what it didn't.
 func TestACleanupOnAnEndedContextFailsAndDeletesNothing(t *testing.T) {
@@ -1020,6 +1147,8 @@ func agree(t *testing.T, s *Stores, fleetID uuid.UUID, now time.Time) map[uuid.U
 			grid.InSync++
 		case collectors.Pending:
 			grid.Pending++
+		case collectors.RolledBack:
+			grid.RolledBack++
 		case collectors.Failed:
 			grid.Failed++
 		case collectors.Drifted:
@@ -1033,7 +1162,7 @@ func agree(t *testing.T, s *Stores, fleetID uuid.UUID, now time.Time) map[uuid.U
 		t.Fatal(err)
 	}
 	m := summaries[fleetID]
-	if m.InSync != grid.InSync || m.Pending != grid.Pending || m.Failed != grid.Failed || m.Drifted != grid.Drifted ||
+	if m.InSync != grid.InSync || m.Pending != grid.Pending || m.RolledBack != grid.RolledBack || m.Failed != grid.Failed || m.Drifted != grid.Drifted ||
 		m.Unassigned != grid.Unassigned || m.Collectors != len(page.Collectors) {
 		t.Fatalf("the fleet's counts %+v disagree with the grid's syncs %+v", m, grid)
 	}

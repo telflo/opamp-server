@@ -1,0 +1,20 @@
+# A broken configuration: good.yaml with an exporter of a type that doesn't
+# exist in its pipeline. otelcol-contrib refuses it at once, so the
+# supervisor reports FAILED for it (spike E1).
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+exporters:
+  debug: {}
+  nope: {}
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+service:
+  extensions: [health_check]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [debug, nope]

@@ -152,8 +152,15 @@ func (x *harness) replica(changes ...func(*Options)) *harness {
 // fleet creates a fleet of the organization at the clock's now.
 func (x *harness) fleet(org uuid.UUID, label string, typ fleets.Type) fleets.Creation {
 	x.t.Helper()
+	return x.fleetWithMode(org, label, typ, "")
+}
+
+// fleetWithMode is fleet with the fleet's rollback mode ("" for the
+// default, telflo_rollback).
+func (x *harness) fleetWithMode(org uuid.UUID, label string, typ fleets.Type, mode fleets.RollbackMode) fleets.Creation {
+	x.t.Helper()
 	result, created, err := x.s.Fleets.Create(context.Background(), fleets.NewFleet{
-		ID: uuid.New(), OrganizationID: org, Label: label, Type: typ, CreatedBy: storetest.Ana,
+		ID: uuid.New(), OrganizationID: org, Label: label, Type: typ, ConfigRollback: mode, CreatedBy: storetest.Ana,
 		RotateExpiresAt: storetest.Ptr(x.clock.Now().AddDate(1, 0, 0)), At: x.clock.Now(),
 	})
 	if err != nil || result != fleets.Created {
@@ -294,7 +301,7 @@ func principal(c fleets.Creation, kind enrollmenttokens.Kind) middleware.Princip
 		token = c.DefaultTokenID
 	}
 	return middleware.Principal{OrganizationID: c.Fleet.OrganizationID, FleetID: c.Fleet.ID, FleetType: c.Fleet.Type,
-		TokenID: token, TokenKind: kind, ClientIP: clientIP}
+		FleetConfigRollback: c.Fleet.ConfigRollback, TokenID: token, TokenKind: kind, ClientIP: clientIP}
 }
 
 func rotate(c fleets.Creation) middleware.Principal { return principal(c, enrollmenttokens.KindRotate) }
@@ -525,6 +532,19 @@ func withGroup(id uuid.UUID) msgOption {
 	}
 }
 
+// withRollbackDeclared makes the description declare
+// telflo.supervisor_rollback=true, keeping its other attributes (the
+// supervisor's own rollback is on).
+func withRollbackDeclared() msgOption {
+	return func(m *protobufs.AgentToServer) {
+		if m.AgentDescription == nil {
+			m.AgentDescription = &protobufs.AgentDescription{}
+		}
+		m.AgentDescription.NonIdentifyingAttributes = append(m.AgentDescription.NonIdentifyingAttributes,
+			kvs(map[string]string{attributeRollback: "true"})...)
+	}
+}
+
 func withStatus(yaml string, status protobufs.RemoteConfigStatuses, errorMessage string) msgOption {
 	return func(m *protobufs.AgentToServer) {
 		sum := sha256.Sum256([]byte(yaml))
@@ -593,13 +613,18 @@ type spy struct {
 	mu                                     sync.Mutex
 	polls, yamls, reports, enrolls, errors int
 	variableReads                          int
+	rollbackTargets                        int
 	failPoll, failReport, failYAML         error
 	failVariables                          error
 	// beforeVariables, when set, runs once before the next variables read
 	// is delegated: writes that commit between the poll statement and its
 	// cache miss's read.
 	beforeVariables func()
-	yamlOrgs        []uuid.UUID
+	// beforeReport, when set, runs once before the next Report is
+	// delegated: a write that commits between the poll's read and its
+	// report.
+	beforeReport func()
+	yamlOrgs     []uuid.UUID
 }
 
 func (s *spy) Variables(ctx context.Context, organizationID uuid.UUID, groupVariableGroupID, pinnedVariableGroupID *uuid.UUID) (orgvariables.Resolved, error) {
@@ -640,11 +665,29 @@ func (s *spy) YAML(ctx context.Context, organizationID uuid.UUID, ref collectors
 	return s.Store.YAML(ctx, organizationID, ref)
 }
 
+func (s *spy) RollbackTarget(ctx context.Context, organizationID, collectorID uuid.UUID, before int) (collectors.RollbackTarget, error) {
+	s.mu.Lock()
+	s.rollbackTargets++
+	s.mu.Unlock()
+	return s.Store.RollbackTarget(ctx, organizationID, collectorID, before)
+}
+
+// targetReads is how many rollback targets were read.
+func (s *spy) targetReads() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rollbackTargets
+}
+
 func (s *spy) Report(ctx context.Context, r collectors.Report) (bool, error) {
 	s.mu.Lock()
 	s.reports++
-	fail := s.failReport
+	fail, before := s.failReport, s.beforeReport
+	s.beforeReport = nil
 	s.mu.Unlock()
+	if before != nil {
+		before()
+	}
 	if fail != nil {
 		return false, fail
 	}

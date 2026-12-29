@@ -22,6 +22,10 @@ type Principal struct {
 	// FleetType is the fleet's type: server-class, or the request was
 	// refused. Read by nothing.
 	FleetType fleets.Type
+	// FleetConfigRollback is the fleet's rollback mode. Read by enrollment
+	// (a collector declares its own rollback only in a supervisor_rollback
+	// fleet) and by the poll.
+	FleetConfigRollback fleets.RollbackMode
 	// TokenID is the token's id, the bearer's token_id and the row's key.
 	TokenID uuid.UUID
 	// TokenKind is the token's kind: a default token is served no

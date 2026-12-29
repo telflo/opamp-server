@@ -1,0 +1,38 @@
+# The quick start collector's supervisor (deploy/quickstart-collector), with
+# the supervisor's own rollback on, for a supervisor_rollback fleet. The
+# suite mounts it over the image's /etc/opampsupervisor/supervisor.yaml.
+# Its environment is the quick start's:
+#
+#   OPAMP_ENDPOINT      the agent endpoint
+#   OPAMP_TOKEN         the fleet's default token's bearer
+#   COLLECTOR_GROUP_ID  the collector group it joins
+server:
+  endpoint: ${env:OPAMP_ENDPOINT}
+  headers:
+    Authorization: "Bearer ${env:OPAMP_TOKEN}"
+  tls:
+    insecure: true
+
+capabilities:
+  accepts_remote_config: true
+  reports_effective_config: true
+  reports_health: true
+  accepts_opamp_connection_settings: true
+
+agent:
+  executable: /otelcol-contrib
+  # On a failed apply the supervisor restores its last working config
+  # itself, and reports APPLIED for it once config_apply_timeout runs out.
+  # 30 s is what docs/STATE_MODEL.md tells installs to use.
+  automatic_config_rollback: true
+  config_apply_timeout: 30s
+  passthrough_logs: true
+  description:
+    non_identifying_attributes:
+      telflo.collector_group_id: ${env:COLLECTOR_GROUP_ID}
+      # The install's claim, which a supervisor_rollback fleet requires
+      # (docs/STATE_MODEL.md): the supervisor never sends its setting.
+      telflo.supervisor_rollback: "true"
+
+storage:
+  directory: /var/lib/opampsupervisor

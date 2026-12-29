@@ -1,0 +1,19 @@
+# A working configuration, A: OTLP over HTTP in, the debug exporter out. Its
+# health_check extension on 13133 is the suite's marker: it answers only
+# while the collector runs this configuration.
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+exporters:
+  debug: {}
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+service:
+  extensions: [health_check]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [debug]

@@ -139,7 +139,6 @@ func TestNoEndpointLetsAnotherOrganizationSeeOrChangeARow(t *testing.T) {
 			listTarget(orgB, "?configurationId="+configurationA+"&limit=1&cursor="+
 				(&publications.Cursor{PublishedAt: time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC), ID: uuid.Max}).String()),
 			nil, 200, `{"publications":[],"nextCursor":null}`},
-		{"DELETE A's configuration's publications", http.MethodDelete, configurationTarget(orgB, configurationA), nil, 204, ""},
 		// The organization routes, with B's own id or A's.
 		{"GET B's organization", http.MethodGet, organizationTarget(orgB), nil, 200, anyBody},
 		{"PATCH B's organization", http.MethodPatch, organizationTarget(orgB), []byte(nameBody("B, renamed")), 200, anyBody},
@@ -148,7 +147,6 @@ func TestNoEndpointLetsAnotherOrganizationSeeOrChangeARow(t *testing.T) {
 		{"GET A's publication once B is gone", http.MethodGet, publicationTarget(orgB, publicationA), nil, 404, organizationNotFoundBody},
 		{"POST A's id once B is gone", http.MethodPost, listTarget(orgB, ""), valid.with("id", publicationA).bytes(), 404, organizationNotFoundBody},
 		{"list A's configuration once B is gone", http.MethodGet, listTarget(orgB, "?configurationId="+configurationA), nil, 404, organizationNotFoundBody},
-		{"DELETE A's configuration's once B is gone", http.MethodDelete, configurationTarget(orgB, configurationA), nil, 404, organizationNotFoundBody},
 	}
 	for _, c := range cases {
 		got := call(s, c.method, c.target, c.payload, jsonType)

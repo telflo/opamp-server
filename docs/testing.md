@@ -45,3 +45,5 @@ and EXPLAIN plans, and `OPAMP_TEST_ADMIN_DATABASE_URL`, and runs, without
 OPAMP_SCALE_CHECK_DIR=<folder> OPAMP_TEST_ADMIN_DATABASE_URL=<superuser URL> \
 GOTOOLCHAIN=local go test -run '^$' -bench TenThousand -benchtime 1x ./handlers/
 ```
+
+Its last sub-benchmark, `rollback herd`, is the 0.4.0 rollback check; it runs with the rest on one fixture.

@@ -467,40 +467,6 @@ func TestDeleteRemovesOnlyTheOrganizationsPublication(t *testing.T) {
 	})
 }
 
-func TestDeleteForConfigurationRemovesExactlyThatConfigurationsRowsInTheOrganization(t *testing.T) {
-	eachStore(t, func(t *testing.T, store publications.Store) {
-		ctx := context.Background()
-		base := time.Date(2026, 10, 3, 12, 0, 0, 0, time.UTC)
-		for range 3 {
-			mustPut(t, store, sample(orgA, configA, base))
-		}
-		keepOther := mustPut(t, store, sample(orgA, configB, base))
-		keepTheirs := mustPut(t, store, sample(orgB, configA, base))
-
-		deleted, err := store.DeleteForConfiguration(ctx, orgA, configA)
-		if err != nil || deleted != 3 {
-			t.Fatalf("DeleteForConfiguration = %d, %v; want 3", deleted, err)
-		}
-		left, err := store.List(ctx, orgA, configA, 100, nil)
-		if err != nil || len(left.Publications) != 0 {
-			t.Fatalf("after the delete, A's configuration lists %d, %v", len(left.Publications), err)
-		}
-		for label, kept := range map[string]publications.Publication{
-			"A's other configuration's":         keepOther,
-			"B's, of the same configuration id": keepTheirs,
-		} {
-			if _, err := store.Get(ctx, kept.OrganizationID, kept.ID); err != nil {
-				t.Errorf("%s publication didn't survive: %v", label, err)
-			}
-		}
-
-		deleted, err = store.DeleteForConfiguration(ctx, orgA, configA)
-		if err != nil || deleted != 0 {
-			t.Fatalf("a second DeleteForConfiguration = %d, %v; want 0", deleted, err)
-		}
-	})
-}
-
 func TestACursorRoundTripsAndNothingElseParses(t *testing.T) {
 	id := uuid.MustParse("1a1a1a1a-0000-4000-8000-00000000001a")
 	// A stored time, its first and its last possible value: each comes back.
@@ -942,14 +908,6 @@ func TestDeletingAPublicationDeletesItsNames(t *testing.T) {
 		}
 		if got := s.names(t, orgB, theirs.ID); !slices.Equal(got, []string{"GONE"}) {
 			t.Fatalf("B's names %q, want [GONE]", got)
-		}
-
-		// A configuration's delete takes its versions' names too.
-		if deleted, err := s.DeleteForConfiguration(ctx, orgA, configB); err != nil || deleted != 1 {
-			t.Fatalf("DeleteForConfiguration = %v, %v", deleted, err)
-		}
-		if n := s.allNames(t); n != 1 {
-			t.Fatalf("%d name rows left, want B's one", n)
 		}
 	})
 }

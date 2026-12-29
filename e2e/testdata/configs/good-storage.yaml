@@ -1,0 +1,24 @@
+# A working configuration that depends on something outside it, as a
+# configuration needing a free port does: good.yaml plus a file_storage
+# extension whose directory, /e2e-storage/a, is a folder of the run's mounted
+# into the collector (e2e/compose.go). Take the folder away and the collector
+# refuses this configuration ("directory must exist"); give it back and the
+# configuration works again. Its health check is on 13133, as A's.
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+exporters:
+  debug: {}
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+  file_storage:
+    directory: /e2e-storage/a
+service:
+  extensions: [health_check, file_storage]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [debug]

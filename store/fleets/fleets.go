@@ -71,6 +71,24 @@ func (s Status) Valid() bool {
 	return s == StatusActive || s == StatusArchived
 }
 
+// RollbackMode is how a fleet answers a collector's failed config: the
+// server pushes the last config that worked, the supervisor does it itself,
+// or nothing does. It is chosen when the fleet is created and never changes
+// (the runtime role holds no update on the column).
+type RollbackMode string
+
+// The rollback modes: the only ones Valid accepts.
+const (
+	TelfloRollback     RollbackMode = "telflo_rollback"
+	NoRollback         RollbackMode = "no_rollback"
+	SupervisorRollback RollbackMode = "supervisor_rollback"
+)
+
+// Valid reports whether m is a rollback mode.
+func (m RollbackMode) Valid() bool {
+	return m == TelfloRollback || m == NoRollback || m == SupervisorRollback
+}
+
 // Actor is a person the platform names as making a change: its id and their
 // email at the time, a snapshot. The stores keep both or neither.
 type Actor struct {
@@ -129,6 +147,8 @@ type Fleet struct {
 	Label          string
 	Type           Type
 	Status         Status
+	// ConfigRollback is the fleet's rollback mode, fixed for its life.
+	ConfigRollback RollbackMode
 	// CreatedBy is nil for a fleet no person made.
 	CreatedBy *Actor
 	CreatedAt time.Time
@@ -144,6 +164,8 @@ type NewFleet struct {
 	OrganizationID uuid.UUID
 	Label          string
 	Type           Type
+	// ConfigRollback is the fleet's rollback mode; "" stores TelfloRollback.
+	ConfigRollback RollbackMode
 	// CreatedBy is the person creating it, or nil; also the actor of the
 	// tokens' `issued` events.
 	CreatedBy *Actor
@@ -179,8 +201,8 @@ const (
 	// Created: the fleet, its Default group, its two tokens and their
 	// `issued` events are stored.
 	Created CreateResult = iota + 1
-	// Unchanged: the organization already holds a fleet with this id, label
-	// and type; nothing changed, and Create returns the stored fleet.
+	// Unchanged: the organization already holds a fleet with this id, label,
+	// type and rollback mode; nothing changed, and Create returns the stored fleet.
 	Unchanged
 	// Conflict: the id is taken by a different fleet, or by another
 	// organization's. Create returns nothing about it.
@@ -275,6 +297,8 @@ func (f NewFleet) validate() error {
 		return invalid("label")
 	case !f.Type.Valid():
 		return invalid("type")
+	case f.ConfigRollback != "" && !f.ConfigRollback.Valid():
+		return invalid("config rollback")
 	case !ValidActor(f.CreatedBy):
 		return invalid("created by")
 	case f.RotateExpiresAt != nil && !f.RotateExpiresAt.UTC().Truncate(Precision).After(f.At.UTC().Truncate(Precision)):

@@ -4,6 +4,10 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/telflo/opamp-server/store/collectors"
 )
 
 // collectorConformanceCases are the conformance cases of the collector,
@@ -20,6 +24,11 @@ func collectorConformanceCases() []conformanceCase {
 	pinnedInUse := seeds(withPublication, seedPin(orgA, fleetA, "edge-01", publicationA))
 	edge01 := collectorTargetOf(orgA, fleetA, "edge-01", collectorTarget)
 	edge01Errors := collectorTargetOf(orgA, fleetA, "edge-01", collectorErrorsTarget)
+	rolledBack := seeds(withPublication, func(t *testing.T, s *Server) {
+		seedHistoryRow(t, s, collectors.Collector{OrganizationID: uuid.MustParse(orgA), FleetID: uuid.MustParse(fleetA),
+			ID: uuid.MustParse(collectorID(t, s, orgA, fleetA, "edge-01"))}, 0, sampleYAML, collectors.HistoryRolledBack)
+	})
+	edge01Retry := collectorTargetOf(orgA, fleetA, "edge-01", collectorRetryTarget)
 	pinPublication := []byte(`{"pin":{"kind":"publication","id":"` + publicationA + `"}}`)
 	bulk := func(pin string, ids ...string) []byte {
 		return []byte(`{"collectorIds":["` + strings.Join(ids, `","`) + `"],"pin":` + pin + `}`)
@@ -140,6 +149,20 @@ func collectorConformanceCases() []conformanceCase {
 		{name: "delete collector unknown", method: del, target: collectorTarget(orgA, fleetA, unknownID), seed: withFleet, status: 404, conforms: true},
 		{name: "delete collector registry down", method: del, target: collectorTarget(orgA, fleetA, unknownID), failingOrganizations: true, status: 500, conforms: true},
 
+		// POST …/collectors/{collectorId}/retry.
+		{name: "retry collector", method: post, seed: rolledBack, targetOf: edge01Retry, status: 201, conforms: true},
+		{name: "retry collector, nothing to retry", method: post, seed: withPublication, targetOf: edge01Retry, status: 409, conforms: true},
+		{name: "retry collector, an invalid id", method: post, target: collectorRetryTarget(orgA, fleetA, "1"), status: 400, conforms: false},
+		{name: "retry collector without the secret", method: post, target: collectorRetryTarget(orgA, fleetA, unknownID), unauthenticated: true,
+			status: 401, conforms: false},
+		{name: "retry collector, an unknown collector", method: post, target: collectorRetryTarget(orgA, fleetA, unknownID), seed: withFleet,
+			status: 404, conforms: true},
+		{name: "retry collector, an unknown fleet", method: post, target: collectorRetryTarget(orgA, fleetA, unknownID), status: 404, conforms: true},
+		{name: "retry collector under an unregistered organization", method: post, target: collectorRetryTarget(orgC, fleetA, unknownID),
+			status: 404, conforms: true},
+		{name: "retry collector registry down", method: post, target: collectorRetryTarget(orgA, fleetA, unknownID), failingOrganizations: true,
+			status: 500, conforms: true},
+
 		// GET …/collectors/{collectorId}/errors.
 		{name: "list collector errors", method: get, seed: seeds(withCollectors, seedCollectorError(orgA, fleetA, "edge-01", "boom")),
 			targetOf: edge01Errors, status: 200, conforms: true},
@@ -195,7 +218,5 @@ func collectorConformanceCases() []conformanceCase {
 		{name: "delete a published version a group uses", method: del, target: publicationTarget(orgA, publicationA), seed: inUse, status: 409, conforms: true},
 		{name: "delete a published version a collector is pinned to", method: del, target: publicationTarget(orgA, publicationA), seed: pinnedInUse,
 			status: 409, conforms: true},
-		{name: "delete a configuration's published versions, one in use", method: del, target: configurationTarget(orgA, configurationA),
-			seed: inUse, status: 409, conforms: true},
 	}
 }

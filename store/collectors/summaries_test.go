@@ -58,11 +58,18 @@ func TestSyncComesFromHashesInItsOrder(t *testing.T) {
 		return collectors.Collector{Served: version, ServedSHA256: &sha, ServedAt: &served, EffectiveSHA256: &sha,
 			EffectiveStatus: status(collectors.StatusApplied), EffectiveAt: &after, ServedVariablesStamp: marker}
 	}
+	withHistory := func(c collectors.Collector, h collectors.HistoryStatus) collectors.Collector {
+		c.HistoryStatus = &h
+		return c
+	}
 	for label, want := range map[string]struct {
 		resolution collectors.Resolution
 		collector  collectors.Collector
 		sync       collectors.Sync
 	}{
+		"rolled back, running its served hash":             {resolved, withHistory(applied(pubA, nil), collectors.HistoryRolledBack), collectors.RolledBack},
+		"history failed, since reported applied":           {resolved, withHistory(applied(pubA, nil), collectors.HistoryFailed), collectors.Failed},
+		"history served_success, applied":                  {resolved, withHistory(applied(pubA, nil), collectors.HistoryServedSuccess), collectors.InSync},
 		"nothing resolves, whatever runs":                  {collectors.Resolution{From: collectors.FromNone}, applied(pubA, nil), collectors.Unassigned},
 		"never served":                                     {resolved, collectors.Collector{}, collectors.Pending},
 		"served another published version, the same bytes": {resolved, applied(another, nil), collectors.Pending},
@@ -156,6 +163,16 @@ func TestSummariesCountAKnownFixture(t *testing.T) {
 			{"failed", 300*time.Second - ms, false, &pubSHA256, failed, pubSHA256, served, collectors.Unknown, collectors.Failed},
 			{"in-sync", 300 * time.Second, false, &pubSHA256, applied, pubSHA256, served.Add(time.Minute), collectors.Offline, collectors.InSync},
 			{"drifted", time.Hour, false, &pubSHA256, applied, other, served.Add(time.Minute), collectors.Offline, collectors.Drifted},
+			{"rolled-back", 300 * time.Second, false, &pubSHA256, applied, pubSHA256, served.Add(time.Minute), collectors.Offline, collectors.RolledBack},
+			{"history-failed", 300 * time.Second, false, &pubSHA256, applied, pubSHA256, served.Add(time.Minute), collectors.Offline, collectors.Failed},
+			{"rolled-back-never-served", 301 * time.Second, false, nil, "", "", time.Time{}, collectors.Offline, collectors.Pending},
+		}
+		// The latest history row of some collectors (the later row wins).
+		histories := map[string][]collectors.HistoryStatus{
+			"rolled-back":              {collectors.HistoryServedSuccess, collectors.HistoryRolledBack},
+			"history-failed":           {collectors.HistoryFailed},
+			"rolled-back-never-served": {collectors.HistoryRolledBack},
+			"in-sync":                  {collectors.HistoryFailed, collectors.HistoryServedSuccess},
 		}
 		for _, f := range fixture {
 			e := enrollment(c, f.name, now.Add(-f.age))
@@ -182,6 +199,9 @@ func TestSummariesCountAKnownFixture(t *testing.T) {
 			}
 			if _, err := s.Collectors.Report(ctx, report); err != nil {
 				t.Fatal(err)
+			}
+			for i, status := range histories[f.name] {
+				insertHistory(t, s, r.Collector, i+1, sumOf(fmt.Sprint(f.name, i)), status, nil)
 			}
 			got := get(t, s, r.Collector)
 			if l := collectors.LivenessAt(got.LastSeenAt, now); l != f.liveness {
@@ -233,8 +253,8 @@ func TestSummariesCountAKnownFixture(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := map[uuid.UUID]collectors.Summary{
-			c.Fleet.ID: {Collectors: 10, Online: 2, Warning: 2, Unknown: 2, Offline: 4,
-				InSync: 2, Pending: 5, Failed: 1, Drifted: 1, Unassigned: 1, LastSeenAt: Ptr(Millisecond(now))},
+			c.Fleet.ID: {Collectors: 13, Online: 2, Warning: 2, Unknown: 2, Offline: 7,
+				InSync: 2, Pending: 6, RolledBack: 1, Failed: 2, Drifted: 1, Unassigned: 1, LastSeenAt: Ptr(Millisecond(now))},
 			empties[0].Fleet.ID: {},
 			empties[1].Fleet.ID: {},
 			empties[2].Fleet.ID: {},
@@ -924,4 +944,135 @@ func forgetNames(t *testing.T, s *Stores, publicationID uuid.UUID) {
 		where publication_id = $1`, publicationID); err != nil || tag.RowsAffected() == 0 {
 		t.Fatalf("deleting the names: %v, %v", tag, err)
 	}
+}
+
+// SyncOf reads the latest history row once the collector isn't pending:
+// pending wins over rolled_back, rolled_back over failed (there is one
+// latest row, so the two never meet; the order is the case's), and a
+// history failed reads failed whatever the collector reported since. A
+// rolled_back collector reporting FAILED for another hash than the served
+// one (its rollback target failed) reads failed; its FAILED for the served
+// hash is the failure that rolled it back.
+func TestSyncOfReadsTheLatestHistoryRow(t *testing.T) {
+	sha := pubSHA256
+	resolved := collectors.Resolution{From: collectors.FromGroupPublication, ID: PubA, SHA256: sha}
+	pubA := &collectors.Ref{Source: collectors.SourcePublication, ID: PubA}
+	after := Now.Add(time.Second)
+	applied, applying, failed := collectors.StatusApplied, collectors.StatusApplying, collectors.StatusFailed
+	running := func(effective collectors.EffectiveStatus, at time.Time, h *collectors.HistoryStatus) collectors.Collector {
+		return collectors.Collector{Served: pubA, ServedSHA256: &sha, ServedAt: &Now, EffectiveSHA256: &sha,
+			EffectiveStatus: &effective, EffectiveAt: &at, HistoryStatus: h}
+	}
+	rolledBack, historyFailed, success, offered := collectors.HistoryRolledBack, collectors.HistoryFailed,
+		collectors.HistoryServedSuccess, collectors.HistoryOffered
+	// onTarget is c reporting another hash than the served one (its
+	// rollback target's), or none.
+	target := sumOf("target")
+	onTarget := func(c collectors.Collector, sha *string) collectors.Collector {
+		c.EffectiveSHA256 = sha
+		return c
+	}
+	// awaiting is c with its latest row a retry not yet sent.
+	awaiting := func(c collectors.Collector) collectors.Collector {
+		c.HistoryAwaitingPush = true
+		return c
+	}
+	for label, want := range map[string]struct {
+		resolution collectors.Resolution
+		collector  collectors.Collector
+		sync       collectors.Sync
+	}{
+		"rolled_back, applied":                {resolved, running(applied, after, &rolledBack), collectors.RolledBack},
+		"rolled_back, applying":               {resolved, running(applying, after, &rolledBack), collectors.RolledBack},
+		"rolled_back, failed report":          {resolved, running(failed, after, &rolledBack), collectors.RolledBack},
+		"rolled_back, its target failed":      {resolved, onTarget(running(failed, after, &rolledBack), &target), collectors.Failed},
+		"rolled_back, target applied":         {resolved, onTarget(running(applied, after, &rolledBack), &target), collectors.RolledBack},
+		"rolled_back, failed with no hash":    {resolved, onTarget(running(failed, after, &rolledBack), nil), collectors.RolledBack},
+		"rolled_back, no report since served": {resolved, running(applied, Now.Add(-time.Second), &rolledBack), collectors.Pending},
+		"rolled_back, never served":           {resolved, collectors.Collector{HistoryStatus: &rolledBack}, collectors.Pending},
+		"rolled_back, nothing resolves":       {collectors.Resolution{From: collectors.FromNone}, running(applied, after, &rolledBack), collectors.Unassigned},
+		"history failed, applied":             {resolved, running(applied, after, &historyFailed), collectors.Failed},
+		"history failed, applying":            {resolved, running(applying, after, &historyFailed), collectors.Failed},
+		"history failed, no report since":     {resolved, running(applied, Now.Add(-time.Second), &historyFailed), collectors.Pending},
+		"served_success, applied":             {resolved, running(applied, after, &success), collectors.InSync},
+		"offered, applied":                    {resolved, running(applied, after, &offered), collectors.InSync},
+		"a retry not yet sent, on its target": {resolved, awaiting(onTarget(running(applied, after, &offered), &target)), collectors.Pending},
+		"a retry not yet sent, target failed": {resolved, awaiting(onTarget(running(failed, after, &offered), &target)), collectors.Pending},
+		"a retry not yet sent, nothing resolves": {collectors.Resolution{From: collectors.FromNone},
+			awaiting(running(applied, after, &offered)), collectors.Unassigned},
+		"no history, applied": {resolved, running(applied, after, nil), collectors.InSync},
+		"no history, failed":  {resolved, running(failed, after, nil), collectors.Failed},
+	} {
+		if got := collectors.SyncOf(want.resolution, want.collector); got != want.sync {
+			t.Errorf("%s: %s, want %s", label, got, want.sync)
+		}
+	}
+}
+
+// The same fixture through Get and List (SyncOf) and through
+// summariesStatement gives the same counts: every state, including the
+// history's two, in more than one collector.
+func TestGoAndSQLSyncAgree(t *testing.T) {
+	Each(t, testDatabase, func(t *testing.T, s *Stores) {
+		c := s.CreateFleet(t, OrgA, "edge-prod", fleets.TypeServer)
+		assignGroup(t, s, c, c.DefaultGroupID, PubA)
+		now := Now.Add(time.Hour)
+		served := now.Add(-time.Hour)
+		type shape struct {
+			status  collectors.EffectiveStatus
+			sha     string
+			at      time.Time
+			history []collectors.HistoryStatus
+			sync    collectors.Sync
+			// pushed pushes the latest row (the others never are).
+			pushed bool
+		}
+		other := sumOf("other")
+		for name, f := range map[string]shape{
+			"a-applied":          {collectors.StatusApplied, pubSHA256, served.Add(time.Minute), nil, collectors.InSync, false},
+			"b-applied-success":  {collectors.StatusApplied, pubSHA256, served.Add(time.Minute), []collectors.HistoryStatus{collectors.HistoryServedSuccess}, collectors.InSync, false},
+			"c-drifted":          {collectors.StatusApplied, other, served.Add(time.Minute), nil, collectors.Drifted, false},
+			"d-failed":           {collectors.StatusFailed, pubSHA256, served.Add(time.Minute), nil, collectors.Failed, false},
+			"e-rolled-back":      {collectors.StatusApplied, pubSHA256, served.Add(time.Minute), []collectors.HistoryStatus{collectors.HistoryServedSuccess, collectors.HistoryRolledBack}, collectors.RolledBack, false},
+			"f-rolled-back-fail": {collectors.StatusFailed, pubSHA256, served.Add(time.Minute), []collectors.HistoryStatus{collectors.HistoryRolledBack}, collectors.RolledBack, false},
+			"l-target-failed":    {collectors.StatusFailed, other, served.Add(time.Minute), []collectors.HistoryStatus{collectors.HistoryServedSuccess, collectors.HistoryRolledBack}, collectors.Failed, false},
+			"g-history-failed":   {collectors.StatusApplied, pubSHA256, served.Add(time.Minute), []collectors.HistoryStatus{collectors.HistoryFailed}, collectors.Failed, false},
+			"h-history-failed-d": {collectors.StatusApplied, other, served.Add(time.Minute), []collectors.HistoryStatus{collectors.HistoryFailed}, collectors.Failed, false},
+			"i-pending-rolled":   {collectors.StatusApplied, pubSHA256, served.Add(-time.Minute), []collectors.HistoryStatus{collectors.HistoryRolledBack}, collectors.Pending, false},
+			"j-pending-failed":   {collectors.StatusApplied, pubSHA256, served.Add(-time.Minute), []collectors.HistoryStatus{collectors.HistoryFailed}, collectors.Pending, false},
+			"k-superseded":       {collectors.StatusApplied, pubSHA256, served.Add(time.Minute), []collectors.HistoryStatus{collectors.HistorySuperseded}, collectors.InSync, false},
+			"m-retry-unsent": {collectors.StatusApplied, other, served.Add(time.Minute),
+				[]collectors.HistoryStatus{collectors.HistoryServedSuccess, collectors.HistoryRolledBack, collectors.HistoryOffered}, collectors.Pending, false},
+			"n-offered-pushed": {collectors.StatusApplied, other, served.Add(time.Minute),
+				[]collectors.HistoryStatus{collectors.HistoryServedSuccess, collectors.HistoryOffered}, collectors.Drifted, true},
+		} {
+			collector := enroll(t, s, c, name, now)
+			if _, err := s.Collectors.Report(ctx, collectors.Report{OrganizationID: OrgA, FleetID: c.Fleet.ID, CollectorID: collector.ID,
+				Served:    &collectors.Served{Ref: collectors.Ref{Source: collectors.SourcePublication, ID: PubA}, SHA256: pubSHA256, At: served},
+				Effective: &collectors.Effective{SHA256: f.sha, Status: f.status, At: f.at}}); err != nil {
+				t.Fatal(err)
+			}
+			for i, status := range f.history {
+				var pushedAt *time.Time
+				if f.pushed && i == len(f.history)-1 {
+					pushedAt = &served
+				}
+				insertHistory(t, s, collector, i+1, sumOf(fmt.Sprint(name, i)), status, pushedAt)
+			}
+			if got := get(t, s, collector).Sync(); got != f.sync {
+				t.Errorf("%s: sync %s, want %s", name, got, f.sync)
+			}
+		}
+		syncs := agree(t, s, c.Fleet.ID, now)
+		if len(syncs) != 14 {
+			t.Fatalf("%d collectors", len(syncs))
+		}
+		summary, err := s.Collectors.SummariesForFleets(ctx, OrgA, []uuid.UUID{c.Fleet.ID}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m := summary[c.Fleet.ID]; m.InSync != 3 || m.Pending != 3 || m.RolledBack != 2 || m.Failed != 4 || m.Drifted != 2 {
+			t.Fatalf("counts %+v", m)
+		}
+	})
 }

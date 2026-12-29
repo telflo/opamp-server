@@ -20,10 +20,13 @@ import (
 // The agent's capability bit 0x100, AcceptsOpAMPConnectionSettings: only an
 // agent that set it is pushed connection settings. And 0x2,
 // AcceptsRemoteConfig: only an agent that set it is pushed a configuration
-// (the supervisor's accepts_remote_config).
+// (the supervisor's accepts_remote_config). And 0x1000,
+// ReportsRemoteConfig: an agent that reports its configuration's status
+// (telflo-rollback-workflow.drawio #16).
 const (
 	acceptsConnectionSettings = uint64(protobufs.AgentCapabilities_AgentCapabilities_AcceptsOpAMPConnectionSettings)
 	acceptsRemoteConfigBit    = uint64(protobufs.AgentCapabilities_AgentCapabilities_AcceptsRemoteConfig)
+	reportsRemoteConfigBit    = uint64(protobufs.AgentCapabilities_AgentCapabilities_ReportsRemoteConfig)
 )
 
 // The description's attributes the poll reads.
@@ -31,12 +34,16 @@ const (
 	attributeServiceVersion = "service.version"
 	attributeHostIP         = "host.ip"
 	attributeGroupID        = "telflo.collector_group_id"
+	attributeRollback       = "telflo.supervisor_rollback"
 )
 
 // StuckThreshold is how long a collector may report applying, or failed,
-// before it is asked for its full state (and a failed one re-delivered).
-// FullStateInterval spaces those asks, and an unassigned collector's, per
-// collector across replicas (full_state_requested_at).
+// before it is asked for its full state; applying for longer than it
+// counts as failed for the latest history row
+// (telflo-rollback-workflow.drawio #5). FullStateInterval spaces those
+// asks, and an unassigned collector's, per collector across replicas
+// (full_state_requested_at), and a failed row's re-send
+// (telflo-rollback-workflow.drawio #13).
 const (
 	StuckThreshold    = 3 * time.Minute
 	FullStateInterval = 3 * time.Minute
@@ -171,6 +178,12 @@ func acceptsRemoteConfig(msg *protobufs.AgentToServer) bool {
 	return msg.GetCapabilities()&acceptsRemoteConfigBit != 0
 }
 
+// reportsRemoteConfig reports whether the agent reports its configuration's
+// status (capability 0x1000).
+func reportsRemoteConfig(msg *protobufs.AgentToServer) bool {
+	return msg.GetCapabilities()&reportsRemoteConfigBit != 0
+}
+
 // trimmedServerName is the ServerName header the supervisor sends, trimmed:
 // the name a new collector asks for ("" leaves it to a petname).
 func trimmedServerName(r *http.Request) string {
@@ -193,6 +206,22 @@ func reportedGroup(msg *protobufs.AgentToServer) (uuid.UUID, error) {
 		return uuid.Nil, errForeignGroup
 	}
 	return id, nil
+}
+
+// rollbackDeclared is whether the description declares the collector's own
+// automatic rollback: telflo.supervisor_rollback as a string equal to
+// "true" (ignoring case and surrounding space) or a bool true.
+func rollbackDeclared(msg *protobufs.AgentToServer) bool {
+	for _, kv := range msg.GetAgentDescription().GetNonIdentifyingAttributes() {
+		if kv.GetKey() != attributeRollback {
+			continue
+		}
+		if kv.GetValue().GetBoolValue() {
+			return true
+		}
+		return strings.EqualFold(strings.TrimSpace(kv.GetValue().GetStringValue()), "true")
+	}
+	return false
 }
 
 // stringAttribute is the string value of key among attributes, trimmed, or

@@ -14,6 +14,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/telflo/opamp-server/store/collectors"
+	"github.com/telflo/opamp-server/store/storetest"
 )
 
 // On Postgres too: another organization's ids are 404 on every collector
@@ -206,4 +207,38 @@ func containsString(values []string, value string) bool {
 		}
 	}
 	return false
+}
+
+// A retry racing a poll's new version: the poll's insert of the next
+// version lands while the retry waits for it, and the retry reads the
+// winner's row: 409 collector_not_retryable, not 500, and one history row
+// more.
+func TestARetryRacingANewVersionIsNotRetryable(t *testing.T) {
+	s, _, _, d := postgresFleetServer(t)
+	createFleet(t, s, orgA, fleetA, "edge-prod", "server")
+	expectStatus(t, "publishing", publish(s, orgA, publicationA, validBody(sampleYAML)), http.StatusCreated)
+	c := enrollCollector(t, s, orgA, fleetA, "edge-01")
+	seedHistoryRow(t, s, c, 0, sampleYAML, collectors.HistoryRolledBack)
+
+	ctx := context.Background()
+	tx, err := d.Runtime.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `
+		insert into opamp_server.config_hist (organization_id, collector_instance_id, version, config_hash,
+		  status, pushed_at, created_at, changed_at)
+		values ($1, $2, 2, $3, 'offered', null, $4, $4)`, c.OrganizationID, c.ID, sha256Hex(sampleYAML), s.clock()); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		done <- call(s, http.MethodPost, collectorRetryTarget(orgA, fleetA, c.ID.String()), nil, "")
+	}()
+	(&storetest.Stores{Databases: d}).WaitForLockWaiters(t, 1)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	expectError(t, "the racing retry", <-done, http.StatusConflict, codeCollectorNotRetryable, messageCollectorNotRetryable)
 }

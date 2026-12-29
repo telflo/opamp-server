@@ -61,7 +61,7 @@ const (
 
 // columns is every column of fleets, in the order scanFleet reads them.
 const columns = `id, organization_id, label, type, status,
-	created_by_id, created_by_email, created_at, updated_at`
+	created_by_id, created_by_email, created_at, updated_at, config_rollback`
 
 // Create makes the fleet and what it starts with in one transaction. It
 // needs no lock of its own before its first insert (the lock order rule):
@@ -86,6 +86,9 @@ func (s *Postgres) Create(ctx context.Context, f NewFleet) (result CreateResult,
 		rotateExpiresAt = &t
 	}
 	actorID, actorEmail := actorColumns(f.CreatedBy)
+	if f.ConfigRollback == "" {
+		f.ConfigRollback = TelfloRollback
+	}
 	c = Creation{
 		DefaultGroupID:  uuid.New(),
 		DefaultTokenID:  uuid.New(),
@@ -97,10 +100,11 @@ func (s *Postgres) Create(ctx context.Context, f NewFleet) (result CreateResult,
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 			insert into opamp_server.fleets (`+columns+`)
-			values ($1, $2, $3, $4, 'active', $5, $6, $7, $7)
+			values ($1, $2, $3, $4, 'active', $5, $6, $7, $7, $8)
 			on conflict do nothing
 			returning `+columns,
-			f.ID, f.OrganizationID, f.Label, string(f.Type), actorID, actorEmail, now)
+			f.ID, f.OrganizationID, f.Label, string(f.Type), actorID, actorEmail, now,
+			string(f.ConfigRollback))
 		if err != nil {
 			return err
 		}
@@ -152,7 +156,7 @@ func (s *Postgres) Create(ctx context.Context, f NewFleet) (result CreateResult,
 	case errors.Is(err, ErrNotFound):
 	case err != nil:
 		return 0, Creation{}, fmt.Errorf("fleets: create: %w", err)
-	case existing.Label == f.Label && existing.Type == f.Type:
+	case existing.Label == f.Label && existing.Type == f.Type && existing.ConfigRollback == f.ConfigRollback:
 		return Unchanged, Creation{Fleet: existing}, nil
 	default:
 		return Conflict, Creation{}, nil
@@ -442,7 +446,7 @@ func scanFleet(row pgx.CollectableRow) (Fleet, error) {
 		actorEmail *string
 	)
 	if err := row.Scan(&f.ID, &f.OrganizationID, &f.Label, &f.Type, &f.Status,
-		&actorID, &actorEmail, &f.CreatedAt, &f.UpdatedAt); err != nil {
+		&actorID, &actorEmail, &f.CreatedAt, &f.UpdatedAt, &f.ConfigRollback); err != nil {
 		return Fleet{}, err
 	}
 	if actorID != nil && actorEmail != nil {
