@@ -8,6 +8,7 @@ Each release, and the schema it brings a database to:
 
 | Release | Schema |
 |---|---|
+| 0.4.1 | 14 |
 | 0.4.0 | 14 |
 | 0.3.3 | 13 |
 | 0.3.2 | 13 |
@@ -17,6 +18,10 @@ Each release, and the schema it brings a database to:
 
 0.2.4 is the first public release. From the next one on, a section here
 for each release says what its upgrade needs from you.
+
+## 0.4.1
+
+No schema change and nothing to do: upgrade the image or the chart.
 
 ## 0.4.0
 
@@ -45,8 +50,17 @@ the image or the chart.
   publication with `DELETE …/publications/{p}`.
 - **During the rollout**, while old and new pods both answer, an old pod can
   push a rolled-back configuration again.
+- **Rollback needs supervisors that report whether a configuration
+  applied.** Before opampsupervisor 0.161.0 that takes
+  `capabilities.reports_remote_config: true`: until then,
+  `accepts_remote_config` lets a supervisor receive and run a configuration
+  but not report whether it applied. Without the key, collectors keep
+  working as before, but neither rollback mode can roll them back. From
+  0.161.0 `accepts_remote_config` covers both; don't set the key on 0.163.0
+  or later, which refuse to start with it.
 - **For a `supervisor_rollback` fleet**, the installs need supervisor 0.157.0
-  or later with `agent.automatic_config_rollback: true`, a
+  or later (and `capabilities.reports_remote_config: true` before 0.161.0,
+  as above), `agent.automatic_config_rollback: true`, a
   `config_apply_timeout` of about 30 s, and the attribute
   `telflo.supervisor_rollback: true` in the agent description:
   enrollment refuses a collector whose attribute disagrees with its fleet.

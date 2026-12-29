@@ -5,6 +5,18 @@ act when you upgrade; [docs/upgrading.md](docs/upgrading.md) says what to
 do. Each release's binaries, image and chart are on its
 [GitHub release](https://github.com/telflo/opamp-server/releases).
 
+## 0.4.1 (unreleased)
+
+- Documentation: rollback needs a supervisor that reports whether a
+  configuration applied. Before opampsupervisor 0.161.0 that takes
+  `capabilities.reports_remote_config: true`: until then,
+  `accepts_remote_config` lets the supervisor receive and run a
+  configuration but not report whether it applied. Without the key,
+  collectors keep working as before, but neither rollback mode can roll
+  them back. From 0.161.0 `accepts_remote_config` covers both; 0.163.0
+  and later refuse to start with the key set. 0.4.0 said only "0.157.0 or
+  later" for `supervisor_rollback`.
+
 ## 0.4.0 (2026-12-29)
 
 - **Breaking:** every existing fleet defaults to the `telflo_rollback` mode, so
