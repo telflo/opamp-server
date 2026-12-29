@@ -1415,8 +1415,7 @@ var migrationSteps = map[int64]migrationStep{
 	14: {[]string{"config_hist", "rendered_configs"}, slices.Concat(
 		relationGrants("config_hist", "SELECT", "INSERT", "DELETE"),
 		columnUpdates("config_hist", "status", "pushed_at", "changed_at"),
-		relationGrants("rendered_configs", "SELECT", "INSERT", "DELETE"),
-		columnUpdates("fleets", "config_rollback"))},
+		relationGrants("rendered_configs", "SELECT", "INSERT", "DELETE"))},
 }
 
 // grantsAt is what telflo_opamp_server_runtime holds with the schema at version:
@@ -1500,7 +1499,6 @@ var wantRuntimeGrants = []string{
 	"column opamp_server.enrollment_tokens.do_refresh UPDATE",
 	"column opamp_server.enrollment_tokens.expires_at UPDATE",
 	"column opamp_server.enrollment_tokens.revoked_at UPDATE",
-	"column opamp_server.fleets.config_rollback UPDATE",
 	"column opamp_server.fleets.label UPDATE",
 	"column opamp_server.fleets.status UPDATE",
 	"column opamp_server.fleets.updated_at UPDATE",

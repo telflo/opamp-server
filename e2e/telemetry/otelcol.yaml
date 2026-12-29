@@ -1,0 +1,27 @@
+# The suite's trace sink (e2e/compose.e2e.yaml's `telemetry`): the agent
+# endpoint sends its spans here over OTLP, and the file exporter writes them,
+# one OTLP JSON object per line, to the run folder's telemetry/spans.jsonl.
+# Each poll's span carries opamp.outcome (config_pushed, config_repushed,
+# rollback_target_pushed, ...): what the poll did, which the tests count.
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+exporters:
+  file:
+    path: /out/spans.jsonl
+  debug:
+    verbosity: basic
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [file]
+    # The server's metrics and logs are accepted and dropped.
+    metrics:
+      receivers: [otlp]
+      exporters: [debug]
+    logs:
+      receivers: [otlp]
+      exporters: [debug]

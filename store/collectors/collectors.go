@@ -201,8 +201,11 @@ const (
 //  1. nothing resolves: Unassigned;
 //  2. Pending when it was never served, or served another published version
 //     than the resolved one; when its served-variables marker is below the
-//     wanted stamp, resolved.VariablesStamp (no marker counts as 0); or
-//     when it hasn't reported since it was served;
+//     wanted stamp, resolved.VariablesStamp (no marker counts as 0);
+//     when it hasn't reported since it was served; or when its latest
+//     history row is a retry not yet sent (HistoryAwaitingPush: what it
+//     runs is the rollback's target, not the served hash, until the next
+//     poll sends the retry);
 //  3. its latest history row is rolled_back: Failed when it reports
 //     failing on another hash than the served one (its rollback target
 //     failed; served_* still name the version rolled back, so a FAILED for
@@ -220,7 +223,7 @@ func SyncOf(resolved Resolution, c Collector) Sync {
 	case resolved.From == FromNone:
 		return Unassigned
 	case c.Served == nil || c.Served.ID != resolved.ID || marker(c) < resolved.VariablesStamp ||
-		c.ServedAt == nil || c.EffectiveAt == nil || c.EffectiveAt.Before(*c.ServedAt):
+		c.ServedAt == nil || c.EffectiveAt == nil || c.EffectiveAt.Before(*c.ServedAt) || c.HistoryAwaitingPush:
 		return Pending
 	case c.HistoryStatus != nil && *c.HistoryStatus == HistoryRolledBack:
 		if c.EffectiveStatus != nil && *c.EffectiveStatus == StatusFailed && c.EffectiveSHA256 != nil &&
@@ -389,6 +392,10 @@ type Collector struct {
 	// without rows. Only what reads a sync fills it (List, Get, and Poll
 	// from the row it reads anyway); the other reads leave it nil.
 	HistoryStatus *HistoryStatus
+	// HistoryAwaitingPush is true when its latest config_hist row is
+	// offered and was never pushed: a retry the next poll sends (every row
+	// the poll inserts it pushes at once). Filled with HistoryStatus.
+	HistoryAwaitingPush bool
 }
 
 // Listed is a collector as List and Get answer it: the row and what
@@ -397,6 +404,24 @@ type Collector struct {
 type Listed struct {
 	Collector
 	Resolution Resolution
+	// Running is the published version of the hash the collector reports
+	// running (EffectiveSHA256), or nil: none reported, or no published
+	// version of it known.
+	Running *Running
+}
+
+// Running names the published version a collector runs: the served
+// pointer's when it runs the served bytes, else the one the hash's recipe
+// was rendered from (a rollback's target, say). A hash's recipe is its
+// first rendering's, so another published version of the same bytes is
+// named only when it was the one served.
+type Running struct {
+	PublicationID     uuid.UUID
+	ConfigurationID   uuid.UUID
+	ConfigurationName string
+	VersionID         uuid.UUID
+	VersionNumber     int32
+	VersionLabel      *string
 }
 
 // Sync is SyncOf(l.Resolution, l.Collector).
@@ -444,8 +469,10 @@ type PollRequest struct {
 	TokenID        uuid.UUID
 	At             time.Time
 	// ReadsTargets is whether the poll reads the rollback target's hash for
-	// a rolled_back latest row (PollResult.TargetSHA256): false in
-	// supervisor_rollback, which never pushes one, so the subquery isn't run.
+	// a rolled_back latest row (PollResult.TargetSHA256): true in
+	// telflo_rollback alone, the one mode whose server pushes a target, so
+	// the subquery isn't run for a supervisor_rollback fleet's rolled_back
+	// rows (no_rollback has none).
 	ReadsTargets bool
 }
 
@@ -469,12 +496,14 @@ type PollResult struct {
 	// the variables cache's key.
 	VariablesRevision      int64
 	OrganizationGeneration uuid.UUID
-	// Latest is the collector's newest config_hist row, read by the primary
+	// LastOffered is the collector's newest config_hist row: the config the
+	// server most recently sent it (or, for the upgrade's version 1, found
+	// it running), not necessarily what it runs now. Read by the primary
 	// key in the same statement; nil for none.
-	Latest *HistoryRow
+	LastOffered *HistoryRow
 	// TargetSHA256 is the hash of the rollback target (RollbackTarget's
-	// row: the newest served_success row before Latest whose recipe
-	// exists), read in the same statement only when Latest is
+	// row: the newest served_success row before LastOffered whose recipe
+	// exists), read in the same statement only when LastOffered is
 	// rolled_back; nil otherwise, or when there is none. The poll reads the
 	// whole target only when it may push it.
 	TargetSHA256 *string

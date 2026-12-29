@@ -1,0 +1,48 @@
+# The end-to-end suite's changes to compose.yaml (e2e/README.md). The suite
+# runs both files as the Compose project `opamp-e2e`, so its containers,
+# network and volumes never touch the quick start's (`opamp-server`), and
+# publishes its ports on the loopback only:
+#
+#   agent       127.0.0.1:${OPAMP_AGENT_HOST_PORT} (the suite sets 51334)
+#   management  127.0.0.1:${OPAMP_MANAGEMENT_HOST_PORT} (the suite sets 51335)
+#   postgres    127.0.0.1:${OPAMP_E2E_POSTGRES_PORT:-55434}, as its superuser,
+#               for the tests' reads and edits, and for you to look around
+#
+# and adds `telemetry`, a trace sink the agent endpoint sends its spans to:
+# each poll's span says what the poll did (pushed, re-pushed, ...).
+#
+# Its own image tag, opamp-server:e2e, so building it never replaces the
+# quick start's opamp-server:dev.
+
+services:
+  postgres:
+    ports:
+      - "127.0.0.1:${OPAMP_E2E_POSTGRES_PORT:-55434}:5432"
+
+  migrate:
+    image: opamp-server:e2e
+
+  agent:
+    image: opamp-server:e2e
+    environment:
+      # Collectors poll every 10 s (the setting's minimum), not 30: the
+      # tests wait for polls.
+      OPAMP_HEARTBEAT_INTERVAL_SECONDS: "10"
+      # Every poll's span to the trace sink, sent within half a second: the
+      # tests count what each poll did by its opamp.outcome.
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://telemetry:4317
+      OTEL_BSP_SCHEDULE_DELAY: "500"
+    depends_on:
+      telemetry: { condition: service_started }
+
+  # The trace sink (e2e/telemetry/otelcol.yaml): writes the agent endpoint's
+  # spans to ${OPAMP_E2E_TELEMETRY_DIR}/spans.jsonl, in the run folder.
+  telemetry:
+    image: otel/opentelemetry-collector-contrib:0.162.0
+    command: ["--config", "/etc/e2e/otelcol.yaml"]
+    volumes:
+      - ./e2e/telemetry/otelcol.yaml:/etc/e2e/otelcol.yaml:ro
+      - ${OPAMP_E2E_TELEMETRY_DIR:-/tmp/opamp-e2e-telemetry}:/out
+
+  management:
+    image: opamp-server:e2e

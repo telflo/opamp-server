@@ -581,6 +581,17 @@ type effectiveReply struct {
 	Status string  `json:"status"`
 	Error  *string `json:"error"`
 	At     string  `json:"at"`
+	// Publication is the published version of the hash it runs, or null
+	// when none is known (collectors.Running).
+	Publication *effectivePublicationReply `json:"publication"`
+}
+
+// effectivePublicationReply names a published version as a publication's
+// reply does.
+type effectivePublicationReply struct {
+	ID            string             `json:"id"`
+	Configuration configurationReply `json:"configuration"`
+	Version       versionReply       `json:"version"`
 }
 
 type collectorInstanceReported struct {
@@ -638,6 +649,11 @@ func collectorInstanceJSON(l collectors.Listed, now time.Time) collectorInstance
 	if c.EffectiveSHA256 != nil && c.EffectiveStatus != nil && c.EffectiveAt != nil {
 		reply.Effective = &effectiveReply{
 			SHA256: *c.EffectiveSHA256, Status: string(*c.EffectiveStatus), Error: c.EffectiveError, At: formatTime(*c.EffectiveAt),
+		}
+		if r := l.Running; r != nil {
+			reply.Effective.Publication = &effectivePublicationReply{ID: r.PublicationID.String(),
+				Configuration: configurationReply{ID: r.ConfigurationID.String(), Name: r.ConfigurationName},
+				Version:       versionReply{ID: r.VersionID.String(), Number: r.VersionNumber, Label: r.VersionLabel}}
 		}
 	}
 	if c.EnrollmentTokenID != nil {

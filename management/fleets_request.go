@@ -33,8 +33,9 @@ const (
 	messageFleetType      = "type must be server or kubernetes-supervisor."
 	messageFleetStatus    = "status must be active or archived."
 	messageAnnotations    = "annotations must be a JSON object of at most 16384 bytes, or null."
-	messageNoFleetChange  = "The request body must name label, status or configRollback."
+	messageNoFleetChange  = "The request body must name label or status."
 	messageConfigRollback = "configRollback must be telflo_rollback, no_rollback or supervisor_rollback."
+	messageRollbackFixed  = "configRollback is chosen when the fleet is created and can't be changed."
 	messageNoGroupChange  = "The request body must name at least one field."
 )
 
@@ -87,7 +88,9 @@ func decodeFleetCreate(body []byte, now time.Time) (fleets.NewFleet, bool, *requ
 }
 
 // decodeFleetUpdate reads PATCH …/fleets/{fleetId}'s body: "label" and
-// "status" and "configRollback", at least one, none null.
+// "status", at least one, neither null. A body that names "configRollback"
+// is refused with its own message: the mode is fixed when the fleet is
+// created.
 func decodeFleetUpdate(body []byte) (fleets.Changes, *requestError) {
 	var c fleets.Changes
 	raw, rerr := decodeBody(body)
@@ -98,7 +101,10 @@ func decodeFleetUpdate(body []byte) (fleets.Changes, *requestError) {
 	if rerr != nil {
 		return c, rerr
 	}
-	if !top.has("label") && !top.has("status") && !top.has("configRollback") {
+	if top.has("configRollback") {
+		return c, invalid(messageRollbackFixed)
+	}
+	if !top.has("label") && !top.has("status") {
 		return c, invalid(messageNoFleetChange)
 	}
 	if top.has("label") {
@@ -115,13 +121,6 @@ func decodeFleetUpdate(body []byte) (fleets.Changes, *requestError) {
 			return c, invalid(messageFleetStatus)
 		}
 		c.Status = &status
-	}
-	if top.has("configRollback") {
-		mode, rerr := decodeConfigRollback(top)
-		if rerr != nil {
-			return c, rerr
-		}
-		c.ConfigRollback = &mode
 	}
 	return c, nil
 }

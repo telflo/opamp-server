@@ -613,64 +613,6 @@ func TestANewFleetIsTelfloRollbackUnlessItNamesAMode(t *testing.T) {
 	})
 }
 
-// A fleet switches between telflo_rollback and no_rollback; updated_at moves
-// only on a change.
-func TestTheRollbackModeSwitchesBetweenTelfloAndNo(t *testing.T) {
-	Each(t, testDatabase, func(t *testing.T, s *Stores) {
-		c := s.CreateFleet(t, OrgA, "edge-prod", fleets.TypeServer)
-		id := c.Fleet.ID
-		later := Now.Add(time.Hour)
-		for _, step := range []struct {
-			to        fleets.RollbackMode
-			at        time.Time
-			updatedAt time.Time // what a change moves it to, or what stays
-		}{
-			{fleets.NoRollback, later, later},
-			{fleets.NoRollback, later.Add(time.Hour), later}, // no change
-			{fleets.TelfloRollback, later.Add(2 * time.Hour), later.Add(2 * time.Hour)},
-		} {
-			got, err := s.Fleets.Update(ctx, OrgA, id, fleets.Changes{ConfigRollback: Ptr(step.to)}, step.at)
-			if err != nil || got.ConfigRollback != step.to || !got.UpdatedAt.Equal(Millisecond(step.updatedAt)) {
-				t.Fatalf("Update to %s at %v = %+v, %v; want updated at %v", step.to, step.at, got, err, step.updatedAt)
-			}
-		}
-		if _, err := s.Fleets.Update(ctx, OrgA, id, fleets.Changes{ConfigRollback: Ptr(fleets.RollbackMode("nope"))}, later); !errors.Is(err, fleets.ErrInvalid) {
-			t.Errorf("Update to a bad mode = %v, want ErrInvalid", err)
-		}
-	})
-}
-
-// supervisor_rollback is chosen at creation and never switched to or from;
-// naming it again is a no-op; a fleet that isn't there is not found, not
-// fixed.
-func TestSupervisorRollbackIsFixed(t *testing.T) {
-	Each(t, testDatabase, func(t *testing.T, s *Stores) {
-		supervised := s.CreateFleetWithMode(t, OrgA, "edge-supervised", fleets.TypeServer, fleets.SupervisorRollback)
-		plain := s.CreateFleet(t, OrgA, "edge-plain", fleets.TypeServer)
-		before := s.Dump(t, OrgA)
-		later := Now.Add(time.Hour)
-
-		if _, err := s.Fleets.Update(ctx, OrgA, supervised.Fleet.ID, fleets.Changes{ConfigRollback: Ptr(fleets.TelfloRollback)}, later); !errors.Is(err, fleets.ErrRollbackModeFixed) {
-			t.Errorf("supervisor to telflo = %v, want ErrRollbackModeFixed", err)
-		}
-		if _, err := s.Fleets.Update(ctx, OrgA, supervised.Fleet.ID, fleets.Changes{ConfigRollback: Ptr(fleets.NoRollback), Label: Ptr("renamed")}, later); !errors.Is(err, fleets.ErrRollbackModeFixed) {
-			t.Errorf("supervisor to no, with a label = %v, want ErrRollbackModeFixed", err)
-		}
-		if _, err := s.Fleets.Update(ctx, OrgA, plain.Fleet.ID, fleets.Changes{ConfigRollback: Ptr(fleets.SupervisorRollback)}, later); !errors.Is(err, fleets.ErrRollbackModeFixed) {
-			t.Errorf("telflo to supervisor = %v, want ErrRollbackModeFixed", err)
-		}
-		if _, err := s.Fleets.Update(ctx, OrgA, uuid.New(), fleets.Changes{ConfigRollback: Ptr(fleets.SupervisorRollback)}, later); !errors.Is(err, fleets.ErrNotFound) {
-			t.Errorf("a missing fleet = %v, want ErrNotFound", err)
-		}
-		s.Unchanged(t, "the refused switches", OrgA, before)
-
-		got, err := s.Fleets.Update(ctx, OrgA, supervised.Fleet.ID, fleets.Changes{ConfigRollback: Ptr(fleets.SupervisorRollback)}, later)
-		if err != nil || got.ConfigRollback != fleets.SupervisorRollback || !got.UpdatedAt.Equal(Millisecond(Now)) {
-			t.Errorf("supervisor to supervisor = %+v, %v; want a no-op", got, err)
-		}
-	})
-}
-
 // A replayed create must name the mode the fleet has: another mode is a
 // Conflict, not Unchanged.
 func TestAReplayedCreateComparesTheMode(t *testing.T) {

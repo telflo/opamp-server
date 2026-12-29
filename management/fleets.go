@@ -35,8 +35,6 @@ const (
 	messageFleetConflict   = "A different fleet already has this id."
 	messageFleetLabelTaken = "Another of the organization's fleets has this label."
 	messageMintFailed      = "couldn't mint a bearer"
-	// messageRollbackModeFixed answers a switch to or from supervisor_rollback.
-	messageRollbackModeFixed = "A fleet's supervisor_rollback mode is fixed: no fleet switches to it or from it."
 )
 
 // registerFleets registers the fleet, group and token routes on the API's
@@ -225,8 +223,8 @@ func (s *Server) getFleet(w http.ResponseWriter, r *http.Request) {
 
 // updateFleet is PATCH …/fleets/{fleetId} with {"label"?, "status"?}, at
 // least one: 200 with the fleet (updatedAt moves only when something
-// changed), 404, 409 fleet_label_taken, or 409 rollback_mode_fixed for a
-// switch to or from supervisor_rollback.
+// changed), 404, or 409 fleet_label_taken. configRollback is fixed when the
+// fleet is created: a body that names it is refused 400.
 func (s *Server) updateFleet(w http.ResponseWriter, r *http.Request) {
 	organizationID, fleetID, ok := s.organizationAndFleet(w, r)
 	if !ok {
@@ -247,8 +245,6 @@ func (s *Server) updateFleet(w http.ResponseWriter, r *http.Request) {
 		writeFleetNotFound(w)
 	case errors.Is(err, fleets.ErrLabelTaken):
 		writeError(w, http.StatusConflict, codeFleetLabelTaken, messageFleetLabelTaken)
-	case errors.Is(err, fleets.ErrRollbackModeFixed):
-		writeError(w, http.StatusConflict, codeRollbackModeFixed, messageRollbackModeFixed)
 	case errors.Is(err, fleets.ErrInvalid):
 		writeRequestError(w, invalid(messageUnstorable))
 	case err != nil:

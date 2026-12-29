@@ -11,9 +11,9 @@ do. Each release's binaries, image and chart are on its
   rollbacks are on from this release: on a collector's first failure the
   server pushes the last configuration that collector ran successfully, and
   never offers the failed one again until a new configuration or a retry.
-  To keep the old behaviour for a fleet, switch it to `no_rollback` with
-  `PATCH …/fleets/{f}` and `{"configRollback": "no_rollback"}`; the failure
-  is then only recorded.
+  A fleet's mode can't be changed: to keep the old behaviour, create a
+  fleet with `{"configRollback": "no_rollback"}` and enroll its collectors
+  with that fleet's token; a failure is then only recorded.
 - **Breaking:** a collector's sync can be `rolledBack` (the API, and a
   required `rolledBack` count in the fleet summaries): its latest
   configuration failed and it went back to an earlier one. One that then
@@ -34,12 +34,17 @@ do. Each release's binaries, image and chart are on its
   `supervisor_rolled_back`, `history_conflict` and `rollback_mode_mismatch`
   are new. A dashboard or alert keyed on `config_redelivered` must change.
 - A fleet has a `configRollback`: `telflo_rollback` (the default),
-  `no_rollback` or `supervisor_rollback`, set on create and switched between
-  the first two with `PATCH`. `supervisor_rollback` is fixed for the fleet's
-  life (`409` `rollback_mode_fixed`): the supervisor rolls back itself, and
-  the server records it. See [docs/STATE_MODEL.md](docs/STATE_MODEL.md#rollback).
+  `no_rollback` or `supervisor_rollback` (the supervisor rolls back itself,
+  and the server records it). It is chosen when the fleet is created and
+  fixed for the fleet's life: a `PATCH` that names it is refused `400`. See
+  [docs/STATE_MODEL.md](docs/STATE_MODEL.md#rollback).
+- A collector's `effective` has a `publication`: the published version it
+  runs (`id`, `configuration`, `version`), or null when unknown. After a
+  rollback it names the version rolled back to, while `resolution` and
+  `served` still name the one assigned.
 - `POST …/fleets/{f}/collectors/{c}/retry` offers a rolled-back or failed
-  configuration again.
+  configuration again. Until the collector's next poll sends it, the
+  collector reads `pending`.
 - A `failed` configuration is re-sent at most every 3 minutes, as a stuck
   failed collector was; a rolled-back one never gets the failing
   configuration again.

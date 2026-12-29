@@ -1,0 +1,19 @@
+# A second working configuration, C: good.yaml with its health_check
+# extension on 13134 instead of 13133. Its marker: 13134 answers and 13133
+# doesn't only while the collector runs C.
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+exporters:
+  debug: {}
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13134
+service:
+  extensions: [health_check]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [debug]

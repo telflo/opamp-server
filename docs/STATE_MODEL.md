@@ -263,12 +263,16 @@ A fleet's `configRollback` (`fleets.config_rollback`) is one of:
   `agent.automatic_config_rollback` restores, and the server records it and
   stays out of its way.
 
-`telflo_rollback` and `no_rollback` can be switched either way with the
-fleet's PATCH; a switch affects the next failure (it can lag up to 10 s), and
-rollbacks already made stay. `supervisor_rollback` is fixed for the fleet's
-life, both ways (`409` `rollback_mode_fixed`), because the fleet's installs
-carry the supervisor's setting. So a new collector is enrolled only when its
-description's `telflo.automatic_config_rollback` agrees with its fleet:
+**A fleet's mode is chosen when the fleet is created and never changes**,
+like its type: the fleet's POST takes `configRollback` (`telflo_rollback`
+when omitted), a PATCH that names it is refused `400`, and the server's
+database role has no update on the column. To change how a group of
+collectors is rolled back, create a fleet with the mode you want and enroll
+the collectors with its token. A fixed mode keeps each fleet's history to
+one flow: a `no_rollback` fleet never has a `rolled_back` row, and a
+`supervisor_rollback` fleet's installs always carry the supervisor's setting.
+So a new collector is enrolled only when its description's
+`telflo.automatic_config_rollback` agrees with its fleet:
 
 | Fleet | Attribute | Result |
 |---|---|---|
@@ -345,14 +349,15 @@ Each step carries its number in
   pointer and marker reconcile as before). **This keeps an upgrade from
   pushing every collector.** A configuration FAILED or APPLYING at the
   upgrade doesn't take the exception.
-- **#12, #13** **The latest row is `rolled_back`**: #13 pushes the target
-  again unless the collector reports its hash. **It is `failed`**: #13 pushes
+- **#12, #13** **The latest row is `rolled_back`** (in `telflo_rollback`
+  only: a `no_rollback` fleet never has one): #13 pushes the target again
+  unless the collector reports its hash. **It is `failed`**: #13 pushes
   the row's configuration again, asking for the full state, at most every
   3 minutes since its `pushed_at`. The supervisor sees an unchanged
   configuration and answers APPLIED at once without a restart: #7 then marks
   a recovered collector a success, and one still crash-looping is turned
   into failed by the health gate again, changing nothing.
-- **#14, #15** The collector reports the latest row's hash in a report that
+- **#14, #15** The collector reported the latest row's hash in a report that
   counts for it, or the row is `served_success`: #15, nothing to push.
 - **#16** **Otherwise** (the latest row is `offered` or `served_success` and
   the collector reports another hash: a lost push, a stale report): the
@@ -375,10 +380,10 @@ collector doesn't read pending. `effective_*` are written as always.
 The fleet's supervisors run with `agent.automatic_config_rollback: true`. On
 a failed apply the supervisor restores its last working configuration itself,
 reports FAILED for the new hash, and reports APPLIED for the restored hash
-once its `config_apply_timeout` runs out. It won't restore twice in a row,
-and repeated pushes of a failing configuration leave it crash-looping on it.
-So the server records what the supervisor did, and never pushes an `offered`
-row twice.
+once its `config_apply_timeout` runs out. Every push of a failing
+configuration costs the collector another crash and restore, so the server
+records what the supervisor did, and never pushes an `offered` row twice:
+only an operator's retry or a new configuration tries again.
 
 Each step carries its number in
 [supervisor-rollback-workflow.drawio](workflows/supervisor-rollback-workflow.drawio).
@@ -403,7 +408,7 @@ Each step carries its number in
   version-1 exception and `superseded` as the other flow.
 - **#10, #11** **The latest row is `rolled_back` or `failed`**: #11, nothing
   is pushed, ever. Only a retry or a new configuration tries again.
-- **#12, #13** **The collector reports the latest row's hash** (a report
+- **#12, #13** **The collector reported the latest row's hash** (a report
   that counts, or the row is `served_success`): #13, nothing to push.
 - **#14, #15** **The latest row is `offered` and already pushed**: no answer
   yet. #15 asks for the full state, with no configuration, under the
@@ -610,7 +615,9 @@ the same order):
 if nothing resolves:                                   unassigned
 if never served, or served another published version than the resolved one,
    or served_variables_stamp (0 when null) < the wanted stamp,
-   or no report since it was served (effective_at < served_at):   pending
+   or no report since it was served (effective_at < served_at),
+   or the latest config_hist row is offered and never pushed (a retry
+   not yet sent):                                      pending
 if the latest config_hist row is rolled_back:
     effective_status == failed
     and effective_sha256 != served_sha256 ?            failed : rolled_back
@@ -626,6 +633,19 @@ count it. It reads the same in every mode (who rolled back is the fleet's
 mode), and means the collector went back to something: a row marked `failed`
 reads `failed` whatever the collector reported since. List, `Get` and the
 summaries join each collector's latest history row.
+
+A retry inserts an `offered` row that the next poll pushes; every row the
+poll inserts it pushes at once, so an `offered` row never pushed is a retry
+on its way. Until it goes, the collector still runs the rollback's target,
+another hash than the one served, which would read `drifted`: it reads
+`pending` instead.
+
+What it went back to is in the API's `effective.publication`: the published
+version of the hash it reports, the served pointer's when it reports the
+served hash, else the one its `rendered_configs` recipe names (a hash's
+recipe is its first rendering's). `resolution` and `served` still name the
+version assigned, so a UI shows "running A, assigned B" from the two. Null
+when no recipe knows the hash.
 
 `effective_at >= served_at` answers "is its last report about what it was
 last served?": a report from before a
@@ -679,9 +699,21 @@ no report yet ── RemoteConfig received ──▶ APPLYING ──▶ APPLIED 
 
 APPLYING: it wrote the new configuration and is restarting the collector.
 APPLIED: the collector runs the configuration of `last_remote_config_hash`
-(subject to the health gate). FAILED: the collector exited on it; the
-supervisor usually keeps the previous one running, and
+(subject to the health gate). FAILED: the collector exited on it, and
 `RemoteConfigStatus.error_message` (or the health's `last_error`) says why.
+The supervisor then keeps restarting the collector on that configuration
+every few seconds (unless it restores an earlier one, in a
+`supervisor_rollback` fleet).
+
+**FAILED stays FAILED.** If a later restart succeeds, because what the
+configuration lacked (a free port, a folder) came back, the collector runs
+again, but the supervisor reports no APPLIED for it, not even in answer to a
+full-state ask: it keeps reporting FAILED for that hash until it is sent a
+configuration. So a collector that recovers on its own reads `failed`, and
+its history row stays as it was, until a configuration is assigned to it;
+the reading errs on the side of `failed`, never the reverse. Observed with
+opampsupervisor 0.162.0, in both modes, when a rollback's target failed too
+(the end-to-end suite's tests 21 and 22).
 
 
 ## The error history

@@ -25,8 +25,10 @@ the image or the chart.
 
 - **Every fleet becomes `telflo_rollback`**: from the upgrade, a collector's
   first failed configuration is rolled back to the last one it ran
-  successfully. Switch a fleet to `no_rollback` to keep the old behaviour
-  (`PATCH …/fleets/{f}` with `{"configRollback": "no_rollback"}`). A
+  successfully. A fleet's mode can't be changed after it is created: to
+  keep the old behaviour, create a fleet with
+  `{"configRollback": "no_rollback"}` and enroll its collectors with that
+  fleet's token. A
   collector already running its configuration reports APPLIED and is pushed
   nothing; its history starts there. A collector with no history gets one
   push if it reports FAILED or APPLYING for its wanted configuration, is

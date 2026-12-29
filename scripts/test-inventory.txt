@@ -106,7 +106,6 @@ github.com/telflo/opamp-server/handlers TestAReconcileRecordsItsMarker
 github.com/telflo/opamp-server/handlers TestARecreatedOrganizationIsNeverServedThePreviousIncarnationsValues
 github.com/telflo/opamp-server/handlers TestARenderOverOneMiBIsNotPushedAndRecordsOneErrorRow
 github.com/telflo/opamp-server/handlers TestAReplicaHasItsOwnVariablesCache
-github.com/telflo/opamp-server/handlers TestARollbackPushLostAfterTheFleetSwitchesToNoRollbackIsPushedAgain
 github.com/telflo/opamp-server/handlers TestARolledBackCollectorRunningItsTargetReadsNoTarget
 github.com/telflo/opamp-server/handlers TestARotatedTokenInItsGraceIsPushedTheNewestOne
 github.com/telflo/opamp-server/handlers TestASteadyPollIsOneStoreCall
@@ -134,7 +133,7 @@ github.com/telflo/opamp-server/handlers TestEachVariableComesFromThePinsGroupThe
 github.com/telflo/opamp-server/handlers TestEnrollmentRefusesARollbackDeclarationThatDoesntMatchTheFleet
 github.com/telflo/opamp-server/handlers TestHostIPIsAStringOrAnArraysFirstString
 github.com/telflo/opamp-server/handlers TestMapRemoteConfigStatusMapsTheThreeReportedStatusesAndIgnoresTheRest
-github.com/telflo/opamp-server/handlers TestNeedsTarget
+github.com/telflo/opamp-server/handlers TestNeedsRollbackTarget
 github.com/telflo/opamp-server/handlers TestNoConfigurationIsPushedToAnAgentThatDoesntAcceptOne
 github.com/telflo/opamp-server/handlers TestNoRollbackMarksFailedAndResendsEveryThreeMinutes
 github.com/telflo/opamp-server/handlers TestNoSettingsArePushedWithoutTheCapability
@@ -279,7 +278,7 @@ github.com/telflo/opamp-server/management TestNewSecretsRefusesMissingAndShortSe
 github.com/telflo/opamp-server/management TestNoEndpointLetsAnotherOrganizationSeeOrChangeARow
 github.com/telflo/opamp-server/management TestOrganizationTimesAreTheInjectedClocks
 github.com/telflo/opamp-server/management TestOutsideTheAPIAnythingButHealthIs404
-github.com/telflo/opamp-server/management TestPatchFleetConfigRollback
+github.com/telflo/opamp-server/management TestPatchFleetRefusesConfigRollback
 github.com/telflo/opamp-server/management TestPatchRenamesAndMovesUpdatedAtOnlyWhenTheNameChanges
 github.com/telflo/opamp-server/management TestPortDefaultsTo51235
 github.com/telflo/opamp-server/management TestPostAndPatchValidateTheBody
@@ -316,6 +315,7 @@ github.com/telflo/opamp-server/management TestTheDeleteTimeoutIsFiveMinutesUnles
 github.com/telflo/opamp-server/management TestTheDeletesInProgressSet
 github.com/telflo/opamp-server/management TestTheDetailsListAtMostAHundredWithExactTotals
 github.com/telflo/opamp-server/management TestTheDiagnosticRoutesNeedTheManagementSecret
+github.com/telflo/opamp-server/management TestTheEffectiveConfigNamesThePublishedVersionItRuns
 github.com/telflo/opamp-server/management TestTheFleetReadsAnswerLastSeenAndTheRotateTokensState
 github.com/telflo/opamp-server/management TestTheFleetRoutesLogAndTraceNoLabelNameEmailBearerOrKey
 github.com/telflo/opamp-server/management TestTheForbiddenRefusalsAreLoggedOnceAMinutePerOutcome
@@ -544,6 +544,7 @@ github.com/telflo/opamp-server/store/collectors TestSyncOfReadsTheLatestHistoryR
 github.com/telflo/opamp-server/store/collectors TestSyncThreeLevelsAPinsOverrideHidesTheOrganizationsChange
 github.com/telflo/opamp-server/store/collectors TestTheMarkerIsWrittenOnlyWhenItDiffers
 github.com/telflo/opamp-server/store/collectors TestTheRollbackTargetIsTheNewestServedSuccessBeforeWithARecipe
+github.com/telflo/opamp-server/store/collectors TestTheRunningVersionIsTheServedOneElseTheRecipes
 github.com/telflo/opamp-server/store/collectors TestTheWantedStampIsTheSameFromEverySource
 github.com/telflo/opamp-server/store/collectors TestTwoCleanupsAtOnceOneDeletesTheOtherDoesNotHoldTheLock
 github.com/telflo/opamp-server/store/collectors TestTwoRenamesToOneFreeNameAtOnceAreOneRenameAndOneTaken
@@ -648,8 +649,6 @@ github.com/telflo/opamp-server/store/fleets TestCreateRefusesWhatTheTablesRefuse
 github.com/telflo/opamp-server/store/fleets TestDeleteTakesTheFleetsGroupsTokensEventsAndCollectors
 github.com/telflo/opamp-server/store/fleets TestListIsNewestFirstPagesEveryFleetOnceAndFilters
 github.com/telflo/opamp-server/store/fleets TestNewPostgresRetriesADeadlockByDefault
-github.com/telflo/opamp-server/store/fleets TestSupervisorRollbackIsFixed
-github.com/telflo/opamp-server/store/fleets TestTheRollbackModeSwitchesBetweenTelfloAndNo
 github.com/telflo/opamp-server/store/fleets TestTwoSimultaneousIdenticalCreatesAreOneCreatedAndOneUnchanged
 github.com/telflo/opamp-server/store/fleets TestTypeAndStatusAnswersTheOrganizationsFleetOnly
 github.com/telflo/opamp-server/store/fleets TestUpdateRenamesArchivesAndUnarchives

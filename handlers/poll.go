@@ -183,8 +183,8 @@ func (h *AgentHandler) serve(ctx context.Context, q *poll) (*protobufs.ServerToA
 			answer.Flags |= uint64(protobufs.ServerToAgentFlags_ServerToAgentFlags_ReportFullState)
 			report.FullStateRequestedAt = &q.now
 		}
-		report.History = historyWrite(d, state.in.Latest, q.now, renderedSHA, ref.ID, names, resolved.Values)
-		outcome = decisionOutcome(d, state.in.Latest)
+		report.History = historyWrite(d, state.in.LastOffered, q.now, renderedSHA, ref.ID, names, resolved.Values)
+		outcome = decisionOutcome(d, state.in.LastOffered)
 	} else if c.ServedSHA256 == nil || *c.ServedSHA256 != renderedSHA {
 		outcome = outcomeNotAccepted
 	}
@@ -320,7 +320,7 @@ func (h *AgentHandler) serveUnassigned(ctx context.Context, q *poll, c collector
 func (h *AgentHandler) collector(ctx context.Context, q *poll) (collectors.PollResult, error) {
 	request := collectors.PollRequest{
 		OrganizationID: q.p.OrganizationID, FleetID: q.p.FleetID, InstanceUID: q.uid,
-		TokenID: q.p.TokenID, At: q.now, ReadsTargets: readsTargets(q.p.FleetConfigRollback),
+		TokenID: q.p.TokenID, At: q.now, ReadsTargets: serverRollsBack(q.p.FleetConfigRollback),
 	}
 	found, err := h.collectors.Poll(ctx, request)
 	if err != nil {

@@ -27,7 +27,6 @@ const (
 	codeFleetConflict           errorCode = "fleet_conflict"
 	codeFleetLabelTaken         errorCode = "fleet_label_taken"
 	codeFleetArchived           errorCode = "fleet_archived"
-	codeRollbackModeFixed       errorCode = "rollback_mode_fixed"
 	codeCollectorGroupNotFound  errorCode = "collector_group_not_found"
 	codeCollectorGroupNameTaken errorCode = "collector_group_name_taken"
 	codeCollectorGroupIsDefault errorCode = "collector_group_is_default"

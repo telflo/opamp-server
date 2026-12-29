@@ -144,18 +144,25 @@ func selectList(alias string, lean bool) string {
 	return strings.Join(parts, ", ")
 }
 
-// latestStatus is the status of the newest config_hist row of the collector
-// the alias names: one seek of the primary key, backwards, null without
-// rows. Only List and Get read it (for the sync); the poll reads the row
-// itself, so selectList doesn't carry it.
-func latestStatus(alias string) string {
-	return strings.ReplaceAll(`(
-		select x.status
-		  from opamp_server.config_hist x
-		 where x.organization_id = A.organization_id and x.collector_instance_id = A.id
-		 order by x.version desc
-		 limit 1)`, "A.", alias+".")
+// latestHistoryJoin joins, as lh, the newest config_hist row of the
+// collector the alias names: its status (history_status) and whether it
+// is a retry not yet sent (awaiting_push: offered, never pushed). One seek
+// of the primary key, backwards; nulls without rows. List, Get and the
+// summaries read it (for the sync); the poll reads the row itself, so
+// selectList doesn't carry it.
+func latestHistoryJoin(alias string) string {
+	return strings.ReplaceAll(`
+		left join lateral (
+		  select x.status as history_status, x.status = 'offered' and x.pushed_at is null as awaiting_push
+		    from opamp_server.config_hist x
+		   where x.organization_id = A.organization_id and x.collector_instance_id = A.id
+		   order by x.version desc
+		   limit 1) lh on true`, "A.", alias+".")
 }
+
+// latestHistoryColumns are what latestHistoryJoin joins, as scanListed
+// reads them.
+const latestHistoryColumns = `lh.history_status, coalesce(lh.awaiting_push, false)`
 
 // resolutionJoins joins what resolves for the collector the alias names:
 // its pinned published version, else its group's assigned published
@@ -187,6 +194,23 @@ func resolutionColumns(alias string) string {
 		g.variable_group_id,
 		coalesce(g.variable_group_stamp, 0)`, "A.", alias+".")
 }
+
+// runningJoins joins the published version the collector the alias names
+// runs (Running): the served pointer's when it runs the served bytes, else
+// the recipe's of the hash it runs. Two seeks of primary keys.
+func runningJoins(alias string) string {
+	return strings.ReplaceAll(`
+		left join opamp_server.rendered_configs er
+		       on er.organization_id = A.organization_id and er.config_hash = A.effective_sha256
+		left join opamp_server.publications ep
+		       on ep.organization_id = A.organization_id
+		      and ep.id = coalesce(case when A.effective_sha256 = A.served_sha256 then A.served_publication_id end,
+		                           er.publication_id)`, "A.", alias+".")
+}
+
+// runningColumns are what runningJoins join, null for none.
+const runningColumns = `
+		ep.id, ep.configuration_id, ep.configuration_name, ep.version_id, ep.version_number, ep.version_label`
 
 // nilKey is a missing variable group's key in combos: the nil UUID, which
 // no variable group has, so keys compare with = (never `is not distinct
@@ -519,9 +543,10 @@ func (s *Postgres) Poll(ctx context.Context, p PollRequest) (r PollResult, err e
 		if err != nil {
 			return PollResult{}, err
 		}
-		r.Found, r.Collector, r.Resolution, r.Latest = true, c, resolution.result(), latest.result()
-		if r.Latest != nil {
-			r.Collector.HistoryStatus = &r.Latest.Status
+		r.Found, r.Collector, r.Resolution, r.LastOffered = true, c, resolution.result(), latest.result()
+		if r.LastOffered != nil {
+			r.Collector.HistoryStatus = &r.LastOffered.Status
+			r.Collector.HistoryAwaitingPush = r.LastOffered.Status == HistoryOffered && r.LastOffered.PushedAt == nil
 		}
 		return r, nil
 	})
@@ -1134,8 +1159,8 @@ func (s *Postgres) List(ctx context.Context, organizationID, fleetID uuid.UUID, 
 	order := fmt.Sprintf(` order by %[1]s %[2]s, c.id %[2]s`, key, direction)
 	query += order + ` limit $3
 		), ` + pageWanted.combos + `
-		select ` + selectList("c", false) + `,` + resolutionColumns("c") + `,` + pageWanted.stamp + `,` + latestStatus("c") + `
-		  from page c` + resolutionJoins("c") + pageWanted.join + `
+		select ` + selectList("c", false) + `,` + resolutionColumns("c") + `,` + pageWanted.stamp + `,` + latestHistoryColumns + `,` + runningColumns + `
+		  from page c` + resolutionJoins("c") + pageWanted.join + runningJoins("c") + latestHistoryJoin("c") + `
 		` + order
 
 	rows, err := s.pool.Query(ctx, query, args...)
@@ -1201,8 +1226,8 @@ type rowsQueryer interface {
 // wanted stamp (oneWanted).
 var getStatement = `
 	with ` + oneWanted.combos + `
-	select ` + selectList("c", false) + `,` + resolutionColumns("c") + `,` + oneWanted.stamp + `,` + latestStatus("c") + `
-	  from opamp_server.collector_instances c` + resolutionJoins("c") + oneWanted.join + `
+	select ` + selectList("c", false) + `,` + resolutionColumns("c") + `,` + oneWanted.stamp + `,` + latestHistoryColumns + `,` + runningColumns + `
+	  from opamp_server.collector_instances c` + resolutionJoins("c") + oneWanted.join + runningJoins("c") + latestHistoryJoin("c") + `
 	 where c.organization_id = $1 and c.fleet_id = $2 and c.id = $3`
 
 // getListed reads the fleet's collector with what resolves for it, or
@@ -1819,16 +1844,17 @@ var summariesStatement = `
 	              when c.served_publication_id is distinct from coalesce(pp.id, gp.id)
 	                or coalesce(c.served_variables_stamp, 0) <` + fleetsWanted.stamp + `
 	                or c.served_at is null or c.effective_at is null
-	                or c.effective_at < c.served_at then 'pending'
-	              when h.history_status = 'rolled_back' and c.effective_status = 'failed'
+	                or c.effective_at < c.served_at
+	                or lh.awaiting_push then 'pending'
+	              when lh.history_status = 'rolled_back' and c.effective_status = 'failed'
 	                and c.effective_sha256 <> c.served_sha256 then 'failed'
-	              when h.history_status = 'rolled_back' then 'rolled_back'
-	              when h.history_status = 'failed' or c.effective_status = 'failed' then 'failed'
+	              when lh.history_status = 'rolled_back' then 'rolled_back'
+	              when lh.history_status = 'failed' or c.effective_status = 'failed' then 'failed'
 	              when c.effective_status = 'applied' and c.effective_sha256 = c.served_sha256 then 'in_sync'
 	              when c.effective_status = 'applied' then 'drifted'
 	              else 'pending' end as sync
 	    from opamp_server.collector_instances c` + resolutionJoins("c") + fleetsWanted.join + `
-	    left join lateral (select ` + latestStatus("c") + ` as history_status) h on true
+` + latestHistoryJoin("c") + `
 	   where c.organization_id = $1 and c.fleet_id = any ($2)
 	)
 	select f.id,
@@ -1962,24 +1988,47 @@ func scanRow(row pgx.CollectableRow) (Collector, error) {
 }
 
 // scanListed reads one row of rowColumns, the resolution's columns, the
-// wanted stamp and the latest history row's status.
+// wanted stamp, latestHistoryColumns and runningColumns.
 func scanListed(row pgx.CollectableRow) (Listed, error) {
 	resolution := resolutionScan{}
 	var wanted int64
 	var history *string
-	c, err := scanCollector(row, append(resolution.dest(), &wanted, &history)...)
+	var awaiting bool
+	var running runningScan
+	c, err := scanCollector(row, append(append(resolution.dest(), &wanted, &history, &awaiting), running.dest()...)...)
 	if err != nil {
 		return Listed{}, err
 	}
 	if history != nil {
 		h := HistoryStatus(*history)
-		c.HistoryStatus = &h
+		c.HistoryStatus, c.HistoryAwaitingPush = &h, awaiting
 	}
-	l := Listed{Collector: c, Resolution: resolution.result()}
+	l := Listed{Collector: c, Resolution: resolution.result(), Running: running.result()}
 	if l.Resolution.From != FromNone {
 		l.Resolution.VariablesStamp = wanted
 	}
 	return l, nil
+}
+
+// runningScan reads runningColumns.
+type runningScan struct {
+	publication, configuration, version *uuid.UUID
+	name                                *string
+	number                              *int32
+	label                               *string
+}
+
+func (r *runningScan) dest() []any {
+	return []any{&r.publication, &r.configuration, &r.name, &r.version, &r.number, &r.label}
+}
+
+// result is the published version read, or nil for none.
+func (r *runningScan) result() *Running {
+	if r.publication == nil || r.configuration == nil || r.name == nil || r.version == nil || r.number == nil {
+		return nil
+	}
+	return &Running{PublicationID: *r.publication, ConfigurationID: *r.configuration, ConfigurationName: *r.name,
+		VersionID: *r.version, VersionNumber: *r.number, VersionLabel: r.label}
 }
 
 // resolutionScan reads resolutionColumns.

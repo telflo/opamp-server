@@ -31,8 +31,8 @@ type rollbackState struct {
 // readRollback reads the poll's state (telflo-rollback-workflow.drawio #2,
 // supervisor-rollback-workflow.drawio #2): the reported hash (running) and
 // status, this message's else the stored ones; the latest row, which the
-// poll statement read (found.Latest); and the rollback target. Only when
-// needsTarget is it read and rebuilt (rollbackTarget); when reportsTarget,
+// poll statement read (found.LastOffered); and the rollback target. Only when
+// needsRollbackTarget is it read and rebuilt (rollbackTarget); when isRunningRollback,
 // the decision gets the poll statement's hash alone (found.TargetSHA256),
 // which is all it reads of the target then (#13: nothing to push). A status this message carries
 // is recorded at q.now, compared at the history's precision as pushed_at
@@ -42,7 +42,7 @@ func (h *AgentHandler) readRollback(ctx context.Context, q *poll, found collecto
 	running, wanted string, fullStateDue bool) (rollbackState, error) {
 	c := found.Collector
 	in := rollbackInput{
-		Reported: running, Latest: found.Latest, Wanted: wanted, FullStateDue: fullStateDue, Now: q.now,
+		Reported: running, LastOffered: found.LastOffered, Wanted: wanted, FullStateDue: fullStateDue, Now: q.now,
 		ReportsStatus: reportsRemoteConfig(q.msg) && c.EffectiveSHA256 != nil,
 	}
 	switch {
@@ -53,13 +53,13 @@ func (h *AgentHandler) readRollback(ctx context.Context, q *poll, found collecto
 		in.Status, in.ReportAt = *c.EffectiveStatus, c.EffectiveAt
 	}
 	state := rollbackState{in: in}
-	if !needsTarget(q.p.FleetConfigRollback, in, found.TargetSHA256) {
-		if reportsTarget(in, found.TargetSHA256) {
+	if !needsRollbackTarget(q.p.FleetConfigRollback, in, found.TargetSHA256) {
+		if isRunningRollback(in, found.TargetSHA256) {
 			state.in.Target = &collectors.RollbackTarget{HistoryRow: collectors.HistoryRow{SHA256: *found.TargetSHA256}}
 		}
 		return state, nil
 	}
-	target, text, err := h.rollbackTarget(ctx, q, c.ID, in.Latest)
+	target, text, err := h.rollbackTarget(ctx, q, c.ID, in.LastOffered)
 	if err != nil {
 		return rollbackState{}, err
 	}
@@ -112,15 +112,13 @@ func (h *AgentHandler) rollbackTarget(ctx context.Context, q *poll, collectorID 
 
 // decide is the poll's decision, by the fleet's mode (modeOf): the one
 // switch on it. The principal's mode is the collector's fleet's (collector
-// refuses a collector of another fleet); it can lag a PATCH between
-// telflo_rollback and no_rollback by the token cache's TTL, 10 s, which
-// is accepted: a switch governs the next failure.
+// refuses a collector of another fleet), fixed for the fleet's life.
 func decide(mode fleets.RollbackMode, in rollbackInput) decision {
 	switch modeOf(mode) {
 	case fleets.SupervisorRollback:
 		return decideSupervisorRollback(in)
 	default:
-		return decideTelfloRollback(in, modeOf(mode) == fleets.TelfloRollback)
+		return decideTelfloRollback(in, serverRollsBack(mode))
 	}
 }
 

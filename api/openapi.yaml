@@ -738,15 +738,13 @@ paths:
     patch:
       operationId: updateFleet
       tags: [fleets]
-      summary: Rename a fleet, archive or unarchive it, or change its rollback mode.
+      summary: Rename a fleet, or archive or unarchive it.
       description: |
         Sets each field given; at least one. `updatedAt` moves only when
         something changes. An archived fleet's collectors are refused by the
         agent endpoint and its tokens can't be rotated; it can be
-        unarchived. A fleet's type never changes. `configRollback` switches
-        between `telflo_rollback` and `no_rollback`; a switch to or from
-        `supervisor_rollback` answers 409 `rollback_mode_fixed`, while naming
-        the mode the fleet already has changes nothing and answers 200.
+        unarchived. A fleet's type and its `configRollback` never change: a
+        body that names `configRollback` answers 400 `invalid_request`.
       requestBody:
         required: true
         content:
@@ -767,22 +765,15 @@ paths:
         "404":
           $ref: "#/components/responses/FleetNotFound"
         "409":
-          description: Another of the organization's fleets has the label (`fleet_label_taken`); or the change switches to or from `supervisor_rollback` (`rollback_mode_fixed`).
+          description: Another of the organization's fleets has the label.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
-              examples:
-                labelTaken:
-                  value:
-                    error:
-                      code: fleet_label_taken
-                      message: Another of the organization's fleets has this label.
-                rollbackModeFixed:
-                  value:
-                    error:
-                      code: rollback_mode_fixed
-                      message: "A fleet's supervisor_rollback mode is fixed: no fleet switches to it or from it."
+              example:
+                error:
+                  code: fleet_label_taken
+                  message: Another of the organization's fleets has this label.
         "413":
           $ref: "#/components/responses/PayloadTooLarge"
         "500":
@@ -1576,8 +1567,8 @@ paths:
       description: |
         No body (one sent is ignored). When the collector's latest
         configuration was rolled back or failed, offers it again as the next
-        version of its history; the collector's next poll pushes it. The
-        answer is that version.
+        version of its history; the collector's next poll pushes it, and
+        until then it reads `pending`. The answer is that version.
       responses:
         "201":
           description: The configuration is offered again, as this version.
@@ -3032,9 +3023,8 @@ components:
         What answers a collector's failed config. `telflo_rollback`: the
         server pushes the last config that worked. `no_rollback`: nothing
         does. `supervisor_rollback`: the supervisor rolls back itself and the
-        server records it. A fleet switches between `telflo_rollback` and
-        `no_rollback`; `supervisor_rollback` is fixed for the fleet's life
-        (chosen at creation, never switched to or from).
+        server records it. Chosen when the fleet is created and fixed for
+        its life: no PATCH changes it.
       enum: [telflo_rollback, no_rollback, supervisor_rollback]
     Fleet:
       type: object
@@ -3063,7 +3053,7 @@ components:
         updatedAt:
           type: string
           format: date-time
-          description: When its label, status or configRollback last changed (createdAt until then).
+          description: When its label or status last changed (createdAt until then).
     FleetCreateRequest:
       type: object
       description: |
@@ -3105,8 +3095,6 @@ components:
           $ref: "#/components/schemas/FleetLabel"
         status:
           $ref: "#/components/schemas/FleetStatus"
-        configRollback:
-          $ref: "#/components/schemas/FleetConfigRollback"
     FleetUnchanged:
       type: object
       description: A create's retry, answered with the fleet alone.
@@ -3263,7 +3251,7 @@ components:
         updatedAt:
           type: string
           format: date-time
-          description: When its label, status or configRollback last changed (createdAt until then).
+          description: When its label or status last changed (createdAt until then).
         summary:
           $ref: "#/components/schemas/FleetSummary"
     FleetList:
@@ -3601,13 +3589,14 @@ components:
         nothing). `served` is what it was last served, or found already
         running (its `kind` and `id` null once that published version is
         deleted). `effective` is its last reported status of what
-        it was served, by hash, with the collector's own error text when it
-        failed. `reported` is what its agent reported of itself. `liveness`
+        it runs, by hash, with the collector's own error text when it
+        failed, and the published version that hash is of (`publication`):
+        after a rollback, the version it rolled back to. `reported` is what its agent reported of itself. `liveness`
         and `sync` are at the server's clock: liveness by how long ago it
         was last seen (online under 60 seconds, warning under 120, unknown
         under 300, offline from then on); sync `unassigned` with nothing
-        resolved, `pending` until what resolves is served and reported on,
-        then `rolledBack` when its latest config history row is a rollback
+        resolved, `pending` until what resolves is served and reported on
+        (and while a retry waits for the collector's next poll), then `rolledBack` when its latest config history row is a rollback
         (but `failed` when it reports failing on the configuration it rolled
         back to), `failed` when that row failed or the collector reports
         failing, else
@@ -3673,7 +3662,7 @@ components:
         effective:
           type: [object, "null"]
           additionalProperties: false
-          required: [sha256, status, error, at]
+          required: [sha256, status, error, at, publication]
           properties:
             sha256:
               $ref: "#/components/schemas/Sha256"
@@ -3686,6 +3675,27 @@ components:
             at:
               type: string
               format: date-time
+            publication:
+              type: [object, "null"]
+              description: |
+                The published version of the hash it reports: the served
+                one when it reports the served hash, else the one the
+                server rendered that hash from (after a rollback, the
+                version rolled back to, while `resolution` and `served`
+                still name the version assigned). Null when no published
+                version of the hash is known: a configuration the collector
+                was never served, or one whose published version was
+                deleted. Bytes rendered from more than one published
+                version name the first unless it is the one served.
+              additionalProperties: false
+              required: [id, configuration, version]
+              properties:
+                id:
+                  $ref: "#/components/schemas/Uuid"
+                configuration:
+                  $ref: "#/components/schemas/Configuration"
+                version:
+                  $ref: "#/components/schemas/Version"
         reported:
           type: object
           additionalProperties: false
@@ -4360,7 +4370,6 @@ components:
                 - fleet_conflict
                 - fleet_label_taken
                 - fleet_archived
-                - rollback_mode_fixed
                 - collector_group_not_found
                 - collector_group_name_taken
                 - collector_group_is_default

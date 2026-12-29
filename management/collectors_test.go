@@ -758,3 +758,84 @@ func TestRetryACollector(t *testing.T) {
 	expectError(t, "another fleet's collector", call(s, http.MethodPost, collectorRetryTarget(orgA, fleetA2, c.ID.String()), nil, ""),
 		http.StatusNotFound, codeCollectorNotFound, messageCollectorNotFound)
 }
+
+// A collector rolled back from bad_config @V1 to payments-gateway @V3
+// answers the version it runs in effective.publication, while resolution
+// and served still name what is assigned; a hash no recipe knows answers
+// null, and the raw reply carries the field. Retried, it reads pending
+// until the retry is sent.
+func TestTheEffectiveConfigNamesThePublishedVersionItRuns(t *testing.T) {
+	s, clock, _ := fleetServer(t)
+	ctx := context.Background()
+	const (
+		publicationBad = "1b1b1b1b-0000-4000-8000-00000000001b"
+		versionBad     = "3b3b3b3b-0000-4000-8000-00000000003b"
+		badYAML        = "exporters:\n  nope: {}\n"
+	)
+	createFleet(t, s, orgA, fleetA, "edge-prod", "server")
+	seedPublication(orgA, publicationA, validBody(sampleYAML))(t, s)
+	seedPublication(orgA, publicationBad, validBody(badYAML).
+		with("configuration", map[string]any{"id": configurationB, "name": "bad_config"}).
+		with("version", map[string]any{"id": versionBad, "number": 1, "label": nil}))(t, s)
+	seedAssignedGroup(orgA, fleetA, "gateways", publicationBad)(t, s)
+	gateways := uuid.MustParse(groupID(t, s, orgA, fleetA, "gateways"))
+	org, fleet := uuid.MustParse(orgA), uuid.MustParse(fleetA)
+	good, bad := sha256Hex(sampleYAML), sha256Hex(badYAML)
+
+	report := func(name, effective string) collectors.Collector {
+		t.Helper()
+		c := enrollCollector(t, s, orgA, fleetA, name)
+		if _, err := s.collectors.Update(ctx, org, fleet, c.ID, collectors.Changes{GroupID: &gateways}, clock.Now()); err != nil {
+			t.Fatal(err)
+		}
+		at := clock.Now()
+		// Version 1, good, ran; then bad was served and rolled back.
+		for _, w := range []collectors.HistoryWrite{
+			{At: at, Insert: &collectors.HistoryInsert{After: 0, SHA256: good, Status: collectors.HistoryServedSuccess, PushedAt: &at,
+				Recipe: collectors.Recipe{PublicationID: uuid.MustParse(publicationA)}}},
+			{At: at, Insert: &collectors.HistoryInsert{After: 1, SHA256: bad, Status: collectors.HistoryRolledBack, PushedAt: &at,
+				Recipe: collectors.Recipe{PublicationID: uuid.MustParse(publicationBad)}}},
+		} {
+			if _, err := s.collectors.Report(ctx, collectors.Report{OrganizationID: org, FleetID: fleet, CollectorID: c.ID, History: &w}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := s.collectors.Report(ctx, collectors.Report{OrganizationID: org, FleetID: fleet, CollectorID: c.ID,
+			Served:    &collectors.Served{Ref: collectors.Ref{Source: collectors.SourcePublication, ID: uuid.MustParse(publicationBad)}, SHA256: bad, At: at},
+			Effective: &collectors.Effective{SHA256: effective, Status: collectors.StatusApplied, At: at}}); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	rolledBack := report("rolled-back", good)
+	unknown := report("unknown", strings.Repeat("cd", 32))
+
+	got := collectorReplyOf(t, s, orgA, fleetA, rolledBack.ID.String())
+	label := "TLS on"
+	want := &effectivePublicationReply{ID: publicationA,
+		Configuration: configurationReply{ID: configurationA, Name: "payments-gateway"},
+		Version:       versionReply{ID: versionA, Number: 3, Label: &label}}
+	if got.Sync != "rolledBack" || got.Effective == nil || !reflect.DeepEqual(got.Effective.Publication, want) {
+		t.Fatalf("rolled back: sync %s, effective %+v; want rolledBack running %+v", got.Sync, got.Effective, want)
+	}
+	if got.Resolution == nil || got.Resolution.ID != publicationBad || got.Served == nil || *got.Served.ID != publicationBad {
+		t.Fatalf("rolled back: resolution %+v, served %+v; want both %s", got.Resolution, got.Served, publicationBad)
+	}
+	raw := call(s, http.MethodGet, collectorTarget(orgA, fleetA, unknown.ID.String()), nil, "")
+	expectStatus(t, "reading a collector", raw, http.StatusOK)
+	if !strings.Contains(raw.Body.String(), `"publication":null`) {
+		t.Fatalf("unknown hash: the reply %s has no null effective.publication", raw.Body.String())
+	}
+
+	// Retried, the retry waits for the next poll: pending (not drifted,
+	// though it runs another hash than the one served); it still names
+	// what runs.
+	expectStatus(t, "retrying", call(s, http.MethodPost, collectorRetryTarget(orgA, fleetA, rolledBack.ID.String()), nil, ""), http.StatusCreated)
+	got = collectorReplyOf(t, s, orgA, fleetA, rolledBack.ID.String())
+	if got.Sync != "pending" || got.Effective == nil || !reflect.DeepEqual(got.Effective.Publication, want) {
+		t.Fatalf("retried: sync %s, effective %+v; want pending, running %+v", got.Sync, got.Effective, want)
+	}
+	if m := fleetSummaryOf(t, s, orgA, fleetA); m.Pending != 1 || m.Drifted != 0 || m.Unassigned != 0 {
+		t.Fatalf("retried: the summary is %s; want the retried collector pending", describeSummary(m))
+	}
+}

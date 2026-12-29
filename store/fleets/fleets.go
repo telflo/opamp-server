@@ -73,7 +73,8 @@ func (s Status) Valid() bool {
 
 // RollbackMode is how a fleet answers a collector's failed config: the
 // server pushes the last config that worked, the supervisor does it itself,
-// or nothing does.
+// or nothing does. It is chosen when the fleet is created and never changes
+// (the runtime role holds no update on the column).
 type RollbackMode string
 
 // The rollback modes: the only ones Valid accepts.
@@ -146,12 +147,12 @@ type Fleet struct {
 	Label          string
 	Type           Type
 	Status         Status
-	// ConfigRollback is the fleet's rollback mode.
+	// ConfigRollback is the fleet's rollback mode, fixed for its life.
 	ConfigRollback RollbackMode
 	// CreatedBy is nil for a fleet no person made.
 	CreatedBy *Actor
 	CreatedAt time.Time
-	// UpdatedAt is when its label, status or rollback mode last changed: CreatedAt until
+	// UpdatedAt is when its label or status last changed: CreatedAt until
 	// then.
 	UpdatedAt time.Time
 }
@@ -226,9 +227,8 @@ func (r CreateResult) String() string {
 
 // Changes is what Update changes: each non-nil field.
 type Changes struct {
-	Label          *string
-	Status         *Status
-	ConfigRollback *RollbackMode
+	Label  *string
+	Status *Status
 }
 
 var (
@@ -241,9 +241,6 @@ var (
 	// ErrLabelTaken is Update's answer for a label another of the
 	// organization's fleets has.
 	ErrLabelTaken = errors.New("fleets: label taken")
-	// ErrRollbackModeFixed is Update's answer for a switch to or from
-	// supervisor_rollback.
-	ErrRollbackModeFixed = errors.New("fleets: supervisor_rollback is fixed for a fleet's life")
 	// ErrInvalid is the answer for a value the tables would refuse (a
 	// label, a type, a status, an actor, a rotate token's expiry); it is
 	// wrapped with the field's name, never its value.
@@ -283,7 +280,7 @@ type Store interface {
 	Get(ctx context.Context, organizationID, id uuid.UUID) (Fleet, error)
 	// Update applies changes to the organization's fleet id and returns it.
 	// UpdatedAt moves to at only when something changes. ErrNotFound,
-	// ErrLabelTaken, ErrRollbackModeFixed, or ErrInvalid.
+	// ErrLabelTaken, or ErrInvalid.
 	Update(ctx context.Context, organizationID, id uuid.UUID, changes Changes, at time.Time) (Fleet, error)
 	// Delete removes the organization's fleet id and everything it holds,
 	// reporting whether there was one.
@@ -317,8 +314,6 @@ func (c Changes) validate() error {
 		return invalid("label")
 	case c.Status != nil && !c.Status.Valid():
 		return invalid("status")
-	case c.ConfigRollback != nil && !c.ConfigRollback.Valid():
-		return invalid("config rollback")
 	}
 	return nil
 }

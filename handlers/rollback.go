@@ -22,8 +22,8 @@ type rollbackInput struct {
 	Reported      string                     // reportedHash(o, c)
 	Status        collectors.EffectiveStatus // this message's, else the stored; "" for none
 	ReportAt      *time.Time                 // q.now for this message's status, else c.EffectiveAt
-	Latest        *collectors.HistoryRow
-	Target        *collectors.RollbackTarget // read only when needsTarget; nil = none
+	LastOffered   *collectors.HistoryRow     // the collector's newest config_hist row, not necessarily what it runs; nil = none
+	Target        *collectors.RollbackTarget // read only when needsRollbackTarget; nil = none
 	Wanted        string                     // the rendered SHA-256
 	ReportsStatus bool                       // capability 0x1000 and c.EffectiveSHA256 != nil
 	FullStateDue  bool                       // seq > 1 && fullStateDue(c, now)
@@ -34,7 +34,7 @@ type rollbackInput struct {
 type decision struct {
 	Push      pushKind
 	FullState bool                      // set ReportFullState on the answer
-	SetStatus *collectors.HistoryStatus // on Latest
+	SetStatus *collectors.HistoryStatus // on LastOffered
 	Insert    *collectors.HistoryStatus // a new row with Wanted's hash
 }
 
@@ -60,47 +60,47 @@ func modeOf(mode fleets.RollbackMode) fleets.RollbackMode {
 // failedOrStuck is telflo-rollback-workflow.drawio #5's verdict on a
 // report that counts for the latest row (so ReportAt is set): FAILED, or
 // APPLYING recorded more than StuckThreshold ago. decideTelfloRollback and
-// needsTarget both ask it, so the read can't drift from the decision.
+// needsRollbackTarget both ask it, so the read can't drift from the decision.
 func failedOrStuck(in rollbackInput) bool {
 	return in.Status == collectors.StatusFailed ||
 		in.Status == collectors.StatusApplying && in.Now.Sub(*in.ReportAt) > StuckThreshold
 }
 
-// reportsTarget reports whether the latest row is rolled_back and the
-// collector reports its target's hash, as the poll statement read it
+// isRunningRollback reports whether the collector already runs the config
+// it was rolled back to: the latest row is rolled_back and the collector
+// reports its target's hash, as the poll statement read it
 // (targetSHA256, nil for no target): telflo-rollback-workflow.drawio #13
 // then pushes nothing, so the poll reads no target and gives the decision
 // that hash alone.
-func reportsTarget(in rollbackInput, targetSHA256 *string) bool {
-	return in.Latest != nil && in.Latest.Status == collectors.HistoryRolledBack &&
+func isRunningRollback(in rollbackInput, targetSHA256 *string) bool {
+	return in.LastOffered != nil && in.LastOffered.Status == collectors.HistoryRolledBack &&
 		targetSHA256 != nil && *targetSHA256 == in.Reported
 }
 
-// readsTargets is whether a poll reads the rollback targets at all: in
-// every mode but supervisor_rollback, which never pushes one ("" is
-// telflo_rollback). It is PollRequest.ReadsTargets.
-func readsTargets(mode fleets.RollbackMode) bool {
-	return modeOf(mode) != fleets.SupervisorRollback
+// serverRollsBack is whether the server pushes rollback targets in a fleet
+// of this mode: in telflo_rollback alone ("" is telflo_rollback). A fleet's
+// mode is fixed for its life, so a no_rollback fleet never has a
+// rolled_back row, and a supervisor_rollback fleet's are the supervisor's
+// own, whose targets the server never pushes. It is
+// PollRequest.ReadsTargets.
+func serverRollsBack(mode fleets.RollbackMode) bool {
+	return modeOf(mode) == fleets.TelfloRollback
 }
 
-// needsTarget reports whether the poll must read the rollback target, only
-// where the decision may push it. A rolled_back latest, still wanted (no
-// new version), with a target the collector doesn't report, in
-// telflo_rollback and no_rollback alike (telflo-rollback-workflow.drawio
-// #13: the two modes differ only at #6, and a fleet switched to no_rollback
-// keeps the rollbacks it made); an offered latest whose report for its hash
-// counts and is failedOrStuck, in telflo_rollback alone (#5, #6).
-// supervisor_rollback never reads one.
-func needsTarget(mode fleets.RollbackMode, in rollbackInput, targetSHA256 *string) bool {
-	if !readsTargets(mode) || in.Latest == nil {
+// needsRollbackTarget reports whether the poll must read the rollback target, only
+// where the decision may push it, so in telflo_rollback alone: a
+// rolled_back latest, still wanted (no new version), with a target the
+// collector isn't running (telflo-rollback-workflow.drawio #13); an offered
+// latest whose report for its hash counts and is failedOrStuck (#5, #6).
+func needsRollbackTarget(mode fleets.RollbackMode, in rollbackInput, targetSHA256 *string) bool {
+	if !serverRollsBack(mode) || in.LastOffered == nil {
 		return false
 	}
-	switch in.Latest.Status {
+	switch in.LastOffered.Status {
 	case collectors.HistoryRolledBack: // telflo-rollback-workflow.drawio #13
-		return targetSHA256 != nil && !reportsTarget(in, targetSHA256) && in.Wanted == in.Latest.SHA256
+		return targetSHA256 != nil && !isRunningRollback(in, targetSHA256) && in.Wanted == in.LastOffered.SHA256
 	case collectors.HistoryOffered: // telflo-rollback-workflow.drawio #6
-		return modeOf(mode) == fleets.TelfloRollback &&
-			in.Reported == in.Latest.SHA256 && counts(in.Latest, in.ReportAt) && failedOrStuck(in)
+		return in.Reported == in.LastOffered.SHA256 && counts(in.LastOffered, in.ReportAt) && failedOrStuck(in)
 	}
 	return false
 }
@@ -111,10 +111,10 @@ func needsTarget(mode fleets.RollbackMode, in rollbackInput, targetSHA256 *strin
 // already runs Wanted (the upgrade) gets version 1 served_success and no
 // push; otherwise a new offered row and a push.
 func newVersion(in rollbackInput) (decision, bool) {
-	if in.Latest != nil && in.Latest.SHA256 == in.Wanted {
+	if in.LastOffered != nil && in.LastOffered.SHA256 == in.Wanted {
 		return decision{}, false
 	}
-	if in.Latest == nil && in.Reported == in.Wanted && in.Status == collectors.StatusApplied {
+	if in.LastOffered == nil && in.Reported == in.Wanted && in.Status == collectors.StatusApplied {
 		return decision{Insert: statusPtr(collectors.HistoryServedSuccess)}, true
 	}
 	return decision{Insert: statusPtr(collectors.HistoryOffered), Push: pushLatest}, true
@@ -122,9 +122,9 @@ func newVersion(in rollbackInput) (decision, bool) {
 
 // decideTelfloRollback is telflo-rollback-workflow.drawio. rollback is
 // mode == telflo_rollback; false is no_rollback, which marks failed and
-// never pushes a target.
+// never pushes a target, so it never has a rolled_back row (#12, #13).
 func decideTelfloRollback(in rollbackInput, rollback bool) decision {
-	L := in.Latest
+	L := in.LastOffered
 	if L != nil && in.Reported == L.SHA256 && counts(L, in.ReportAt) { // telflo-rollback-workflow.drawio #3, #4
 		if L.Status == collectors.HistoryOffered && failedOrStuck(in) { // telflo-rollback-workflow.drawio #5
 			if rollback && in.Target != nil { // telflo-rollback-workflow.drawio #6
@@ -164,7 +164,7 @@ func decideTelfloRollback(in rollbackInput, rollback bool) decision {
 // decideSupervisorRollback is supervisor-rollback-workflow.drawio: the
 // server records the supervisor's own rollback and never pushes a target.
 func decideSupervisorRollback(in rollbackInput) decision {
-	L := in.Latest
+	L := in.LastOffered
 	// FAILED for the latest and APPLYING go on to supervisor-rollback-workflow.drawio #7.
 	if L != nil && L.Status == collectors.HistoryOffered && counts(L, in.ReportAt) &&
 		in.Status == collectors.StatusApplied { // supervisor-rollback-workflow.drawio #3, #4

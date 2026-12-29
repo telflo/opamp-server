@@ -108,10 +108,8 @@ func fleetConformanceCases() []conformanceCase {
 
 		{name: "create fleet with a configRollback", method: post, target: fleetsTarget(orgA), contentType: jsonType,
 			payload: server.with("configRollback", "supervisor_rollback").bytes(), status: 201, conforms: true},
-		{name: "switch a fleet's configRollback", method: patch, target: fleetTarget(orgA, fleetA), contentType: jsonType,
-			payload: []byte(`{"configRollback":"no_rollback"}`), seed: withFleet, status: 200, conforms: true},
-		{name: "switch a fleet to supervisor_rollback", method: patch, target: fleetTarget(orgA, fleetA), contentType: jsonType,
-			payload: []byte(`{"configRollback":"supervisor_rollback"}`), seed: withFleet, status: 409, conforms: true},
+		{name: "patch fleet, a configRollback", method: patch, target: fleetTarget(orgA, fleetA), contentType: jsonType,
+			payload: []byte(`{"configRollback":"no_rollback"}`), seed: withFleet, status: 400, conforms: false},
 		{name: "rename fleet", method: patch, target: fleetTarget(orgA, fleetA), contentType: jsonType, payload: []byte(`{"label":"edge-eu"}`),
 			seed: withFleet, status: 200, conforms: true},
 		{name: "archive fleet", method: patch, target: fleetTarget(orgA, fleetA), contentType: jsonType, payload: []byte(`{"status":"archived"}`),

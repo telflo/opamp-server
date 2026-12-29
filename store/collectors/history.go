@@ -17,7 +17,7 @@ import (
 
 // A collector's config history (opamp_server.config_hist) and the recipes
 // that rebuild a past config (opamp_server.rendered_configs). The poll
-// reads the latest row (PollResult.Latest) and writes with its report
+// reads the latest row (PollResult.LastOffered) and writes with its report
 // (Report.History); RollbackTarget and Retry are statements of their own.
 //
 // The history keeps its times to the microsecond (HistoryPrecision), finer

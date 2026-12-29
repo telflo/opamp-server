@@ -16,8 +16,10 @@
 --     with, so a rollback target's bytes are rebuilt, never stored. The
 --     rebuild is checked against the hash before it is pushed. A
 --     publication's purge takes its recipes (the cascade).
---   * fleets.config_rollback is the mode. Its default gives every existing
---     fleet telflo_rollback without a rewrite of the table.
+--   * fleets.config_rollback is the mode, chosen when the fleet is created
+--     and fixed for its life, like fleets.type: the runtime role has no
+--     update on it. Its default gives every existing fleet telflo_rollback
+--     without a rewrite of the table.
 --   * No column but config_rollback has a default; times from the server's
 --     injected clock.
 --
@@ -167,14 +169,12 @@ comment on column opamp_server.fleets.config_rollback is
   'what the server does when a collector can''t apply a config:
    telflo_rollback pushes it the last config that worked, supervisor_rollback
    records the supervisor''s own rollback and stays out of its way, and
-   no_rollback does neither.';
+   no_rollback does neither. Fixed for the fleet''s life: the runtime role
+   has no update on it.';
 comment on constraint ck_fleets_config_rollback on opamp_server.fleets is
   'a mode is telflo_rollback, no_rollback or supervisor_rollback.';
 
-grant update (config_rollback) on opamp_server.fleets to telflo_opamp_server_runtime;
-
 -- +goose Down
-revoke update (config_rollback) on opamp_server.fleets from telflo_opamp_server_runtime;
 alter table opamp_server.fleets drop column config_rollback;
 revoke select, insert, delete on opamp_server.rendered_configs from telflo_opamp_server_runtime;
 drop table opamp_server.rendered_configs;

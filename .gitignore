@@ -34,3 +34,6 @@ goroutines*.txt
 # The owner's private plans and where the code came from: never published.
 /docs/superpowers/
 /PROVENANCE.md
+
+# The end-to-end suite's run folders (e2e/README.md).
+/.e2e/

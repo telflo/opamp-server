@@ -134,8 +134,8 @@ func TestPollReadsTheLatestHistoryRow(t *testing.T) {
 		c := s.CreateFleet(t, OrgA, "edge-prod", fleets.TypeServer)
 		got := enroll(t, s, c, "edge-01", Now)
 		other := enroll(t, s, c, "edge-02", Now)
-		if r := pollOf(t, s, c, got); r.Latest != nil {
-			t.Fatalf("Latest without rows = %+v; want nil", r.Latest)
+		if r := pollOf(t, s, c, got); r.LastOffered != nil {
+			t.Fatalf("LastOffered without rows = %+v; want nil", r.LastOffered)
 		}
 		pushed := Now.Add(-time.Minute)
 		insertHistory(t, s, got, 1, hashA, collectors.HistoryRolledBack, nil)
@@ -146,13 +146,13 @@ func TestPollReadsTheLatestHistoryRow(t *testing.T) {
 		}
 		r := pollOf(t, s, c, got)
 		want := collectors.HistoryRow{Version: 3, SHA256: hashA, Status: collectors.HistoryOffered, PushedAt: Ptr(microsecond(pushed))}
-		if r.Latest == nil || !reflect.DeepEqual(*r.Latest, want) || r.Latest.PushedAt.Location() != time.UTC {
-			t.Fatalf("Latest = %+v; want %+v", r.Latest, want)
+		if r.LastOffered == nil || !reflect.DeepEqual(*r.LastOffered, want) || r.LastOffered.PushedAt.Location() != time.UTC {
+			t.Fatalf("LastOffered = %+v; want %+v", r.LastOffered, want)
 		}
 		r = pollOf(t, s, c, other)
 		want = collectors.HistoryRow{Version: 5, SHA256: hashC, Status: collectors.HistoryFailed}
-		if r.Latest == nil || !reflect.DeepEqual(*r.Latest, want) {
-			t.Fatalf("the other collector's Latest = %+v; want %+v", r.Latest, want)
+		if r.LastOffered == nil || !reflect.DeepEqual(*r.LastOffered, want) {
+			t.Fatalf("the other collector's LastOffered = %+v; want %+v", r.LastOffered, want)
 		}
 	})
 }
@@ -571,8 +571,8 @@ func TestHistoryTimesKeepMicroseconds(t *testing.T) {
 			t.Fatal("the fixture's time is whole milliseconds")
 		}
 		r := pollOf(t, s, c, got)
-		if r.Latest == nil || r.Latest.PushedAt == nil || !r.Latest.PushedAt.Equal(want) {
-			t.Fatalf("Latest = %+v; want pushed at %v", r.Latest, want)
+		if r.LastOffered == nil || r.LastOffered.PushedAt == nil || !r.LastOffered.PushedAt.Equal(want) {
+			t.Fatalf("LastOffered = %+v; want pushed at %v", r.LastOffered, want)
 		}
 		rows := history(t, s, got)
 		if !rows[0].CreatedAt.Equal(want) || !rows[0].ChangedAt.Equal(want) {
@@ -584,6 +584,65 @@ func TestHistoryTimesKeepMicroseconds(t *testing.T) {
 		}
 		if rows := history(t, s, got); !rows[0].PushedAt.Equal(microsecond(pushed)) || !rows[0].ChangedAt.Equal(microsecond(pushed)) {
 			t.Fatalf("history = %+v; want pushed and changed at %v", rows, microsecond(pushed))
+		}
+	})
+}
+
+// What a collector runs names its published version: the served pointer's
+// when it runs the served bytes, else the recipe's of the hash it runs (a
+// rollback's target); none for a hash with no recipe, or nothing reported.
+// Get and List read the same.
+func TestTheRunningVersionIsTheServedOneElseTheRecipes(t *testing.T) {
+	Each(t, testDatabase, func(t *testing.T, s *Stores) {
+		c := s.CreateFleet(t, OrgA, "edge-prod", fleets.TypeServer)
+		bad := publish(t, s, OrgA, "bad: config\n")
+		served := collectors.Ref{Source: collectors.SourcePublication, ID: bad}
+		// hashA's first recipe is PubA's; bad served the same bytes later.
+		insertRecipe(t, s, OrgA, PubA, hashA, `{}`)
+		insertRecipe(t, s, OrgA, bad, hashB, `{}`)
+		report := func(got collectors.Collector, servedSHA string, effective *collectors.Effective) {
+			t.Helper()
+			if _, err := s.Collectors.Report(ctx, collectors.Report{OrganizationID: OrgA, FleetID: c.Fleet.ID, CollectorID: got.ID,
+				Served: &collectors.Served{Ref: served, SHA256: servedSHA, At: Now}, Effective: effective}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		applied := func(sha string) *collectors.Effective {
+			return &collectors.Effective{SHA256: sha, Status: collectors.StatusApplied, At: Now.Add(time.Second)}
+		}
+		inSync := enroll(t, s, c, "in-sync", Now)
+		report(inSync, hashA, applied(hashA))
+		rolledBack := enroll(t, s, c, "rolled-back", Now)
+		report(rolledBack, hashB, applied(hashA))
+		unknown := enroll(t, s, c, "unknown", Now)
+		report(unknown, hashB, applied(hashC))
+		silent := enroll(t, s, c, "silent", Now)
+		report(silent, hashB, nil)
+
+		seeded := collectors.Running{PublicationID: PubA, ConfigurationName: "payments-gateway", VersionNumber: 3}
+		badOne := collectors.Running{PublicationID: bad, ConfigurationName: "edge", VersionNumber: 1}
+		want := map[string]*collectors.Running{"in-sync": &badOne, "rolled-back": &seeded, "unknown": nil, "silent": nil}
+		same := func(got, want *collectors.Running) bool {
+			if got == nil || want == nil {
+				return got == want
+			}
+			return got.PublicationID == want.PublicationID && got.ConfigurationName == want.ConfigurationName &&
+				got.VersionNumber == want.VersionNumber && got.ConfigurationID != uuid.Nil && got.VersionID != uuid.Nil &&
+				got.VersionLabel == nil
+		}
+		for _, got := range []collectors.Collector{inSync, rolledBack, unknown, silent} {
+			if l := get(t, s, got); !same(l.Running, want[got.Name]) {
+				t.Errorf("Get(%s).Running = %+v; want %+v", got.Name, l.Running, want[got.Name])
+			}
+		}
+		page, err := s.Collectors.List(ctx, OrgA, c.Fleet.ID, collectors.ListOptions{Sort: collectors.SortName, Order: collectors.Ascending, Limit: 10})
+		if err != nil || len(page.Collectors) != 4 {
+			t.Fatalf("List = %d collectors, %v", len(page.Collectors), err)
+		}
+		for _, l := range page.Collectors {
+			if !same(l.Running, want[l.Name]) {
+				t.Errorf("List(%s).Running = %+v; want %+v", l.Name, l.Running, want[l.Name])
+			}
 		}
 	})
 }
