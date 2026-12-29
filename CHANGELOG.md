@@ -7,19 +7,22 @@ do. Each release's binaries, image and chart are on its
 
 ## 0.4.0 (unreleased)
 
-- **Breaking:** every existing fleet becomes `telflo_rollback`, so
+- **Breaking:** every existing fleet defaults to the `telflo_rollback` mode, so
   rollbacks are on from this release: on a collector's first failure the
   server pushes the last configuration that collector ran successfully, and
   never offers the failed one again until a new configuration or a retry.
   A fleet's mode can't be changed: to keep the old behaviour, create a
   fleet with `{"configRollback": "no_rollback"}` and enroll its collectors
-  with that fleet's token; a failure is then only recorded.
+  with that fleet's token; a failure is only recorded in this mode. Since 
+  rollback returns a collector to a previous working configuration, collectors 
+  that have no history for rollback (a new ollector receiving its first deployment
+  for example) will fail to rollback if an error occurs.
 - **Breaking:** a collector's sync can be `rolledBack` (the API, and a
   required `rolledBack` count in the fleet summaries): its latest
   configuration failed and it went back to an earlier one. One that then
   fails on that earlier configuration too reads `failed`. A client that
   validates the sync values strictly must accept `rolledBack` before 0.4.0
-  is deployed; telflo must ship that first.
+  is deployed.
 - **Breaking:** `DELETE …/configurations/{c}/publications` is removed:
   publications are history, which a rollback rebuilds from. Delete one
   publication at a time with `DELETE …/publications/{p}`, still refused

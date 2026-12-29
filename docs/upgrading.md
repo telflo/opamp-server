@@ -33,7 +33,12 @@ the image or the chart.
   nothing; its history starts there. A collector with no history gets one
   push if it reports FAILED or APPLYING for its wanted configuration, is
   drifted (APPLIED for another one), or has no stored status (no `0x1000`
-  capability, or it never reported).
+  capability, or it never reported). If that push fails, there is nothing
+  to roll back to: what the collector ran before the upgrade has no
+  history, so the server can't send it again. The collector reads `failed`
+  and is sent the configuration again at most every 3 minutes, as before
+  0.4.0. In a `supervisor_rollback` fleet the supervisor restores its own
+  saved configuration, and the server records the rollback.
 - **Your client must accept the `rolledBack` sync value** and its count in
   the fleet summaries before you deploy: telflo ships that first.
 - **`DELETE …/configurations/{c}/publications` is gone.** Delete a
