@@ -41,7 +41,9 @@ do. Each release's binaries, image and chart are on its
   are new. A dashboard or alert keyed on `config_redelivered` must change.
 - A fleet has a `configRollback`: `telflo_rollback` (the default),
   `no_rollback` or `supervisor_rollback` (the supervisor rolls back itself,
-  and the server records it). It is chosen when the fleet is created and
+  and the server records it; it needs opampsupervisor 0.157.0 or later,
+  the first with `agent.automatic_config_rollback`). It is chosen when the
+  fleet is created and
   fixed for the fleet's life: a `PATCH` that names it is refused `400`. See
   [docs/STATE_MODEL.md](docs/STATE_MODEL.md#rollback).
 - A collector's `effective` has a `publication`: the published version it
