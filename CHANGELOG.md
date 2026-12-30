@@ -5,8 +5,12 @@ act when you upgrade; [docs/upgrading.md](docs/upgrading.md) says what to
 do. Each release's binaries, image and chart are on its
 [GitHub release](https://github.com/telflo/opamp-server/releases).
 
-## 0.4.1 (unreleased)
+## 0.4.1 (2026-12-29)
 
+- The quick start's collector runs opampsupervisor and otelcol-contrib
+  0.166.0 (was 0.162.0); build it for another version with
+  `--build-arg SUPERVISOR_VERSION=<version>`. The server is tested
+  against 0.162.0, 0.163.2 and 0.166.0.
 - Documentation: rollback needs a supervisor that reports whether a
   configuration applied. Before opampsupervisor 0.161.0 that takes
   `capabilities.reports_remote_config: true`: until then,
