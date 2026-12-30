@@ -39,14 +39,21 @@ func runSuite(m *testing.M) int {
 		return 2
 	}
 	keep := os.Getenv("OPAMP_E2E_KEEP") != ""
+	version, err := SupervisorVersion(root)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "e2e:", err)
+		return 2
+	}
 
-	report, err = NewReport(root, "compose")
+	// The run folder and every test's header name the supervisor version.
+	report, err = NewReport(root, "compose-"+version)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
 	defer report.Close()
-	target = &Compose{Root: root, TelemetryDir: filepath.Join(report.Dir, "telemetry"), StorageDir: filepath.Join(report.Dir, "storage")}
+	target = &Compose{Root: root, TelemetryDir: filepath.Join(report.Dir, "telemetry"), StorageDir: filepath.Join(report.Dir, "storage"),
+		SupervisorVersion: version}
 	// The trace sink runs as its image's user: the folder is open to it.
 	if err := os.MkdirAll(target.TelemetryDir, 0o777); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -58,13 +65,14 @@ func runSuite(m *testing.M) int {
 	}
 	spans = &Spans{Path: filepath.Join(target.TelemetryDir, "spans.jsonl")}
 
-	report.Printf("=== e2e: target compose (Compose project %s); run folder %s", composeProject, report.Dir)
+	report.Printf("=== e2e: target compose (Compose project %s), collectors on opampsupervisor and otelcol-contrib %s; run folder %s",
+		composeProject, version, report.Dir)
 	steps := []struct {
 		what string
 		fn   func(context.Context) error
 	}{
 		{"removing what an earlier run left (the opamp-e2e project and its collectors)", target.Clean},
-		{"building opamp-server:e2e from this tree, and the collector image", target.Build},
+		{"building opamp-server:e2e from this tree, and the collector image " + target.collectorImage(), target.Build},
 		{"starting Postgres, the bootstrap, the migrations and both servers", target.Up},
 	}
 	for _, s := range steps {
@@ -77,7 +85,7 @@ func runSuite(m *testing.M) int {
 		}
 		report.Printf("                 ok %.1fs", time.Since(started).Seconds())
 	}
-	api = &API{Base: target.ManagementURL(), Secret: target.ManagementSecret()}
+	api = &API{Base: target.ManagementURL(), Secret: target.ManagementSecret(), CollectorVersion: version}
 	db, err = OpenDB(ctx, target.AdminDatabaseURL())
 	if err != nil {
 		report.Printf("SUITE            connecting to Postgres: FAIL: %v", err)

@@ -20,7 +20,10 @@ import (
 type API struct {
 	Base   string
 	Secret string
-	client http.Client
+	// CollectorVersion is the otelcol-contrib version a publication is
+	// published for: the one the collectors run.
+	CollectorVersion string
+	client           http.Client
 }
 
 func (a *API) do(ctx context.Context, method, path string, body, into any) error {
@@ -99,7 +102,7 @@ func (a *API) Publish(ctx context.Context, org, configurationID, configurationNa
 		"sha256":        SHA256(yaml),
 		"publishedBy":   nil,
 		"publishedAt":   time.Now().UTC().Format(time.RFC3339Nano),
-		"collector":     map[string]any{"distribution": "otelcol-contrib", "version": "0.162.0"},
+		"collector":     map[string]any{"distribution": "otelcol-contrib", "version": a.CollectorVersion},
 	}, &reply)
 	return reply.ID, err
 }

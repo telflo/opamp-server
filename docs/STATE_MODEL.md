@@ -712,8 +712,8 @@ full-state ask: it keeps reporting FAILED for that hash until it is sent a
 configuration. So a collector that recovers on its own reads `failed`, and
 its history row stays as it was, until a configuration is assigned to it;
 the reading errs on the side of `failed`, never the reverse. Observed with
-opampsupervisor 0.162.0, in both modes, when a rollback's target failed too
-(the end-to-end suite's tests 21 and 22).
+opampsupervisor 0.162.0, 0.163.2 and 0.167.0, in both modes, when a
+rollback's target failed too (the end-to-end suite's tests 21 and 22).
 
 
 ## The error history
