@@ -290,6 +290,16 @@ agent accepts remote configuration (capability `0x2`), with a filled-in text
 that is neither empty nor over 1 MiB. Everything else behaves as it did
 before and writes no history row.
 
+Every mode decides on what the supervisor reports of a pushed configuration
+(`remote_config_status`, capability `0x1000`). Before opampsupervisor
+0.161.0 the supervisor reports it only with
+`capabilities.reports_remote_config: true`; from 0.161.0
+`accepts_remote_config` turns it on, and 0.163.0 and later refuse to start
+with the key set. A supervisor that doesn't report it is pushed its
+configuration once and keeps running it, but never reads `inSync`, and no
+mode can roll it back: the server never learns that a configuration failed,
+and the supervisor saves no last working configuration to restore.
+
 ### The flows
 
 The two flows are numbered diagrams, committed in `docs/workflows/` (open
@@ -430,7 +440,8 @@ after 30 s, so installs of a `supervisor_rollback` fleet need a
 reports the failed hash from its stored state, which is harmless once the row
 is `rolled_back`; a restart inside the timeout leaves the row `offered`,
 showing `failed`, until a retry or a new configuration. The setting needs
-supervisor 0.157.0 or later.
+supervisor 0.157.0 or later, with `capabilities.reports_remote_config:
+true` before 0.161.0 (see [The three modes](#the-three-modes)).
 
 ### Retry
 
