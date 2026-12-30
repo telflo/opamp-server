@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -28,8 +29,9 @@ const (
 	composePostgresPassword = "opamp-compose-postgres-development-password"
 	// The agent endpoint as collectors on the project's network reach it.
 	composeAgentURLForCollectors = "http://agent:51234/opamp/api/v1"
-	// The collector image the suite builds from deploy/quickstart-collector.
-	collectorImage = "opamp-e2e-collector:dev"
+	// The collector image the suite builds from deploy/quickstart-collector,
+	// tagged with its supervisor version (Compose.collectorImage).
+	collectorRepository = "opamp-e2e-collector"
 	// Every container the suite starts itself carries this label.
 	suiteLabel = "opamp-e2e"
 )
@@ -44,6 +46,43 @@ type Compose struct {
 	// StorageDir holds each collector's storage folder, mounted into it at
 	// /e2e-storage (testdata/configs/good-storage.yaml).
 	StorageDir string
+	// SupervisorVersion is the opampsupervisor and otelcol-contrib version
+	// the collectors run (SupervisorVersion).
+	SupervisorVersion string
+}
+
+// collectorImage is the collector image built for c.SupervisorVersion.
+func (c *Compose) collectorImage() string {
+	return collectorRepository + ":" + c.SupervisorVersion
+}
+
+// The quick start Dockerfile's default supervisor version, and the shape of
+// a version.
+var (
+	dockerfileVersion = regexp.MustCompile(`(?m)^ARG SUPERVISOR_VERSION=(\S+)$`)
+	versionShape      = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
+)
+
+// SupervisorVersion is the opampsupervisor and otelcol-contrib version the
+// suite's collectors run: OPAMP_E2E_SUPERVISOR_VERSION (make e2e
+// SUPERVISOR=...), else the quick start Dockerfile's SUPERVISOR_VERSION.
+func SupervisorVersion(root string) (string, error) {
+	v := os.Getenv("OPAMP_E2E_SUPERVISOR_VERSION")
+	if v == "" {
+		b, err := os.ReadFile(filepath.Join(root, "deploy", "quickstart-collector", "Dockerfile"))
+		if err != nil {
+			return "", err
+		}
+		m := dockerfileVersion.FindSubmatch(b)
+		if m == nil {
+			return "", fmt.Errorf("deploy/quickstart-collector/Dockerfile has no ARG SUPERVISOR_VERSION=<version>")
+		}
+		v = string(m[1])
+	}
+	if !versionShape.MatchString(v) {
+		return "", fmt.Errorf("supervisor version %q isn't major.minor.patch", v)
+	}
+	return v, nil
 }
 
 func (c *Compose) env() []string {
@@ -85,12 +124,14 @@ func (c *Compose) Clean(ctx context.Context) error {
 	return err
 }
 
-// Build builds the server's image (opamp-server:e2e) and the collector's.
+// Build builds the server's image (opamp-server:e2e) and the collector's,
+// for c.SupervisorVersion.
 func (c *Compose) Build(ctx context.Context) error {
 	if _, err := c.compose(ctx, "build", "migrate"); err != nil {
 		return err
 	}
-	_, err := run(ctx, c.Root, nil, "docker", "build", "-t", collectorImage,
+	_, err := run(ctx, c.Root, nil, "docker", "build", "-t", c.collectorImage(),
+		"--build-arg", "SUPERVISOR_VERSION="+c.SupervisorVersion,
 		filepath.Join(c.Root, "deploy", "quickstart-collector"))
 	return err
 }
@@ -172,7 +213,7 @@ func (c *Compose) StartCollector(ctx context.Context, name, token, groupID, supe
 		args = append(args, "-v", filepath.Join(c.Root, "e2e", "supervisor", supervisorFile)+":/etc/opampsupervisor/supervisor.yaml:ro")
 	}
 	args = append(args, "-v", storage+":/e2e-storage")
-	if _, err := run(ctx, "", env, "docker", append(args, collectorImage)...); err != nil {
+	if _, err := run(ctx, "", env, "docker", append(args, c.collectorImage())...); err != nil {
 		return nil, err
 	}
 	col := &Collector{Name: container, Storage: storage}

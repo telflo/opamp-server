@@ -111,7 +111,7 @@ func failAndRollBack(ctx context.Context, t *testing.T, s *Scenario, container s
 		return "publication " + pub, api.AssignToGroup(ctx, r.org, r.fleet.ID, r.fleet.DefaultGroupID, pub)
 	})
 
-	s.Action("starting a real collector (opampsupervisor and otelcol-contrib 0.162.0) in the Default group", func() (string, error) {
+	s.Action("starting a real collector (opampsupervisor and otelcol-contrib "+target.SupervisorVersion+") in the Default group", func() (string, error) {
 		var err error
 		r.col, err = startCollector(ctx, t, container, r.fleet.DefaultBearer, r.fleet.DefaultGroupID, "")
 		if err != nil {

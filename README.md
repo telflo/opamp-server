@@ -611,7 +611,7 @@ your machine, start the server in step 2 with
 | | Works with | Tested with |
 |---|---|---|
 | PostgreSQL | 16 or later | 18 |
-| OpenTelemetry Collector | a distribution with the `opamp` extension, run by the upstream Supervisor | 0.162.0, `otelcol-contrib` |
+| OpenTelemetry Collector | a distribution with the `opamp` extension, run by the upstream Supervisor | 0.162.0, 0.163.2 and 0.166.0, `otelcol-contrib` |
 | Kubernetes, for the Helm chart | 1.25 or later | minikube |
 | Helm | 3 or later | |
 | Release binaries | Linux and macOS, amd64 and arm64 | |
