@@ -16,6 +16,18 @@ do. Each release's binaries, image and chart are on its
   them back. From 0.161.0 `accepts_remote_config` covers both; 0.163.0
   and later refuse to start with the key set. 0.4.0 said only "0.157.0 or
   later" for `supervisor_rollback`.
+- Documentation: a collector whose supervisor never reported a
+  configuration's status (before 0.161.0, without
+  `reports_remote_config`) still reads `pending` after it is upgraded or
+  reinstalled with the same identity (its supervisor's storage kept): its
+  old supervisor saved no status to report, and the server doesn't send
+  the configuration it already sent again. Assign it a changed
+  configuration (any change, a comment will do), or reinstall it with
+  fresh storage so it enrolls as a new collector.
+- Documentation: a supervisor older than 0.157.0 refuses to start with
+  `agent.automatic_config_rollback` set (`'agent' has invalid keys`), so
+  it can't run in a `supervisor_rollback` fleet. Put its collectors in a
+  `telflo_rollback` fleet instead.
 
 ## 0.4.0 (2026-12-29)
 
