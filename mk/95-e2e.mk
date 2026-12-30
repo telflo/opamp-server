@@ -6,9 +6,9 @@
 #   make e2e                     every scenario, then everything removed
 #   make e2e RUN=<regexp>        the scenarios go test -run matches
 #   make e2e KEEP=1              leave the stack and collectors up to look around
-#   make e2e SUPERVISOR=0.163.2  collectors on that opampsupervisor and
+#   make e2e SUPERVISOR=0.162.0  collectors on that opampsupervisor and
 #                                otelcol-contrib version, not the quick start
-#                                Dockerfile's (0.167.0); run both before a
+#                                Dockerfile's (0.166.0); run both before a
 #                                release
 
 RUN ?=

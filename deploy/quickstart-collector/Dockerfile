@@ -5,12 +5,12 @@
 # The supervisor is the container's process: it connects to the
 # opamp-server, then runs otelcol-contrib with the configuration the server
 # sends. Both come from upstream images at the same version, the collector
-# version the server is tested against: SUPERVISOR_VERSION, 0.167.0 unless
-# the build says otherwise (the end-to-end suite also runs 0.163.2:
-# `make e2e SUPERVISOR=0.163.2`). From 0.161.0 on, accepts_remote_config
+# version the server is tested against: SUPERVISOR_VERSION, 0.166.0 unless
+# the build says otherwise (the end-to-end suite also runs 0.162.0:
+# `make e2e SUPERVISOR=0.162.0`). From 0.161.0 on, accepts_remote_config
 # also turns on the remote config status reports rollback needs; older
 # supervisors need reports_remote_config (docs/upgrading.md).
-ARG SUPERVISOR_VERSION=0.167.0
+ARG SUPERVISOR_VERSION=0.166.0
 
 FROM otel/opentelemetry-collector-opampsupervisor:${SUPERVISOR_VERSION} AS supervisor
 # The contrib image has no shell, so the supervisor's state directory is
